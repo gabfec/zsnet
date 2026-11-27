@@ -32,7 +32,8 @@ zig build run-udp          # build and run an example, arguments after --, see e
 ```
 
 Options: `-Doptimize=debug|safe|fast|small` (default `small`), `-Dstrip=false`, `-Dtarget=...` `-Dcpu=...`,
-`-Dtest-filter=<text>`, `-Dquic` (the QUIC library in `libscion.a`, and the QUIC example). With CMake, which also
+`-Dtest-filter=<text>`, `-Dquic` (the QUIC library in `libscion.a`, and the QUIC example), `-Dapp=<file.zig>
+-Dsdkconfig=<file.zig>` (the ESP32 firmware instead of the C API, used by `esp32/components/scion`). With CMake, which also
 builds the C command line tools and the end-to-end tests against the Zig library:
 
 ```bash

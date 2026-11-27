@@ -1,0 +1,42 @@
+# Writes the configuration of the ESP-IDF project (the sdkconfig.json of the build) as a Zig file, the module
+# `sdkconfig` of the firmware's Zig code (build.zig, -Dsdkconfig): what sdkconfig.h is for C. Every CONFIG_<NAME> becomes
+# `pub const <NAME> = <value>;` with its type: a bool, an integer or a string. Options that are not set (null) are left
+# out, so a program checks them with @hasDecl.
+#
+#   scion_sdkconfig_zig(<sdkconfig.json> <sdkconfig.zig>)
+#
+# The file is only rewritten when its content changes, so that zig build does not run again for nothing.
+function(scion_sdkconfig_zig JSON_FILE OUT)
+    file(READ ${JSON_FILE} json)
+    string(JSON count LENGTH "${json}")
+    set(zig "//! The configuration of the ESP-IDF project (sdkconfig), written by esp32/components/scion/sdkconfig_zig.cmake.\n\n")
+    if (count GREATER 0)
+        math(EXPR last "${count} - 1")
+        foreach (i RANGE ${last})
+            string(JSON name MEMBER "${json}" ${i})
+            string(JSON type TYPE "${json}" ${name})
+            string(JSON value GET "${json}" ${name})
+            if (type STREQUAL "BOOLEAN")
+                if (value)
+                    string(APPEND zig "pub const ${name} = true;\n")
+                else ()
+                    string(APPEND zig "pub const ${name} = false;\n")
+                endif ()
+            elseif (type STREQUAL "NUMBER")
+                string(APPEND zig "pub const ${name} = ${value};\n")
+            elseif (type STREQUAL "STRING")
+                string(REPLACE "\\" "\\\\" value "${value}")
+                string(REPLACE "\"" "\\\"" value "${value}")
+                string(REPLACE "\n" "\\n" value "${value}")
+                string(APPEND zig "pub const ${name} = \"${value}\";\n")
+            endif ()
+        endforeach ()
+    endif ()
+    set(old "")
+    if (EXISTS ${OUT})
+        file(READ ${OUT} old)
+    endif ()
+    if (NOT old STREQUAL zig)
+        file(WRITE ${OUT} "${zig}")
+    endif ()
+endfunction()

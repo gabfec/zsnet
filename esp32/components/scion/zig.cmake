@@ -1,11 +1,13 @@
 # Builds a library of zsnet with `zig build` for the chip of the ESP-IDF project.
 #
-#   scion_zig_library(<target> <library name: scion or scion_quic> <extra zig build arguments>)
+#   scion_zig_library(<target> <library name> <extra zig build arguments> [DEPENDS <files>...])
 #
-# Sets SCION_ZIG_LIB to the path of the library. The Zig target of the chip: Zig has no Xtensa backend in its
+# Sets SCION_ZIG_LIB to the path of the library. DEPENDS are the files besides the library's own (src/*.zig) that
+# make it build again, the sources of the firmware's Zig code for example. The Zig target of the chip: Zig has no Xtensa backend in its
 # releases, the chips with an Xtensa core (ESP32, ESP32-S2 and ESP32-S3) need the Zig fork kassane/zig-espressif-bootstrap (Espressif's LLVM)
 # (https://github.com/kassane/zig-espressif-bootstrap), set with -DZIG_EXECUTABLE=/path/to/zig or found in the PATH.
 function(scion_zig_library TARGET NAME EXTRA_ARGS)
+    cmake_parse_arguments(ARG "" "" "DEPENDS" ${ARGN})
     set(SCION_ZIG_OS freestanding)
     if (IDF_TARGET STREQUAL "esp32c2" OR IDF_TARGET STREQUAL "esp32c3" OR IDF_TARGET STREQUAL "esp32c5"
             OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32h2" OR IDF_TARGET STREQUAL "esp32p4")
@@ -36,7 +38,7 @@ function(scion_zig_library TARGET NAME EXTRA_ARGS)
             OUTPUT ${LIB}
             COMMAND ${SCION_ZIG} build -Dtarget=${SCION_ZIG_TARGET} -Dcpu=${SCION_ZIG_CPU} -Doptimize=${SCION_ZIG_OPTIMIZE}
             ${EXTRA_ARGS} --prefix ${OUT} --cache-dir ${CMAKE_CURRENT_BINARY_DIR}/zig-cache
-            DEPENDS ${SOURCES} ${SCION_ROOT}/build.zig ${SCION_ROOT}/build.zig.zon ${SCION_ROOT}/tools/xtensa_ir.zig
+            DEPENDS ${SOURCES} ${ARG_DEPENDS} ${SCION_ROOT}/build.zig ${SCION_ROOT}/build.zig.zon ${SCION_ROOT}/tools/xtensa_ir.zig
             WORKING_DIRECTORY ${SCION_ROOT}
             COMMENT "Building the Zig library lib${NAME}.a for ${SCION_ZIG_TARGET} (${SCION_ZIG_CPU}) with zig build"
             VERBATIM

@@ -11,6 +11,8 @@
 //!                                  of csnet (ngtcp2, picotls, mbedTLS: built by CMake, see tests/quic)
 //!   zig build -Dtarget=riscv32-freestanding -Dcpu=esp32c6    for the ESP32-C6 (ESP-IDF)
 //!   zig build -Dtarget=xtensa-freestanding -Dcpu=esp32s3     for the ESP32-S3 (needs Espressif's Zig fork)
+//!   zig build ... -Dapp=<main.zig> -Dsdkconfig=<sdkconfig.zig>  libscion.a from a Zig program on the module zsnet
+//!                                  (the ESP32 firmware, esp32/main/main.zig, see esp32/components/scion)
 //!
 //! A `freestanding` target is the ESP-IDF: there is no operating system in Zig's view, the C library (newlib), the
 //! sockets (lwIP) and the clock come from the ESP-IDF at the final link, see `src/sys/espidf.zig`.
@@ -29,7 +31,20 @@ pub fn build(b: *std.Build) void {
     // The QUIC library (src/quic, scion/scion_quic.h) is compiled into libscion.a with -Dquic: one compilation, so it
     // shares the cryptography and the certificate code with the library (csnet has a separate scion_quic library).
     const quic = b.option(bool, "quic", "Also put the QUIC library scion_quic into libscion.a (default: false)") orelse false;
-    const lib_module = createModuleWith(b, target, optimize, espidf, strip, .{ .quic = quic }, "src/root.zig");
+
+    // The Zig API: the module `zsnet` (src/root.zig without the C API), for the examples, for the ESP32 firmware and for
+    // packages that depend on zsnet.
+    const zsnet = createModuleWith(b, target, optimize, espidf, strip, .{ .capi = false }, b.path("src/root.zig"));
+    b.modules.put(b.graph.arena, "zsnet", zsnet) catch @panic("OOM");
+
+    // The Zig code of an ESP-IDF firmware (esp32/main/main.zig, see esp32/components/scion): with -Dapp, libscion.a is
+    // the program (its `export fn app_main`) on the Zig API, without the C API.
+    const app = b.option([]const u8, "app", "Build libscion.a from this Zig program on the module zsnet instead of the C API (an ESP-IDF app)");
+    const sdkconfig = b.option([]const u8, "sdkconfig", "With -Dapp: the configuration of the ESP-IDF project as Zig file, the module `sdkconfig` of the app");
+    const lib_module = if (app) |root|
+        appModule(b, target, optimize, espidf, strip, zsnet, root, sdkconfig)
+    else
+        createModuleWith(b, target, optimize, espidf, strip, .{ .quic = quic }, b.path("src/root.zig"));
     const lib = b.addLibrary(.{
         .name = "scion",
         .linkage = .static,
@@ -83,10 +98,6 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("bench-native", "Build the benchmark of the Zig Socket (zig-out/bin/bench_native)");
     bench_step.dependOn(&b.addInstallArtifact(bench, .{}).step);
 
-    // The Zig API: the module `zsnet` (src/root.zig without the C API), for the examples and for packages that depend
-    // on zsnet.
-    const zsnet = createModuleWith(b, target, optimize, espidf, strip, .{ .capi = false }, "src/root.zig");
-    b.modules.put(b.graph.arena, "zsnet", zsnet) catch @panic("OOM");
     if (!espidf) addExamples(b, target, optimize, strip, quic, zsnet);
 
     // `zig build check` compiles every declaration of the library (not only what the C API reaches) for the platforms
@@ -179,7 +190,30 @@ fn createModule(
     strip: bool,
     root: []const u8,
 ) *std.Build.Module {
-    return createModuleWith(b, target, optimize, espidf, strip, .{}, root);
+    return createModuleWith(b, target, optimize, espidf, strip, .{}, b.path(root));
+}
+
+/// The module of a program for the ESP-IDF (-Dapp, the root file is a path of the file system): it imports `zsnet`,
+/// `sdkconfig` (-Dsdkconfig: the CONFIG_ values of the project without the prefix, written by
+/// esp32/components/scion/sdkconfig_zig.cmake) and `simple_quic_client` (examples/simple_quic_client.zig, the QUIC
+/// client of the examples).
+fn appModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    espidf: bool,
+    strip: bool,
+    zsnet: *std.Build.Module,
+    root: []const u8,
+    sdkconfig: ?[]const u8,
+) *std.Build.Module {
+    const module = createModuleWith(b, target, optimize, espidf, strip, .{}, .{ .cwd_relative = root });
+    module.addImport("zsnet", zsnet);
+    if (sdkconfig) |path| module.addImport("sdkconfig", b.createModule(.{ .root_source_file = .{ .cwd_relative = path } }));
+    const quic_client = b.createModule(.{ .root_source_file = b.path("examples/simple_quic_client.zig") });
+    quic_client.addImport("zsnet", zsnet);
+    module.addImport("simple_quic_client", quic_client);
+    return module;
 }
 
 /// libscion.a for the Xtensa chips: the LLVM IR of the library and of Zig's compiler-rt (for the 128-bit integers, which
@@ -258,7 +292,7 @@ fn createModuleWith(
         /// The C API (`export fn`), without it the module is only the Zig API
         capi: bool = true,
     },
-    root: []const u8,
+    root: std.Build.LazyPath,
 ) *std.Build.Module {
     const config = b.addOptions();
     config.addOption(bool, "espidf", espidf);
@@ -266,7 +300,7 @@ fn createModuleWith(
     config.addOption(bool, "capi", options.capi);
 
     const module = b.createModule(.{
-        .root_source_file = b.path(root),
+        .root_source_file = root,
         .target = target,
         .optimize = optimize,
         // The C library of the host. The ESP-IDF's is linked by the IDF itself.
