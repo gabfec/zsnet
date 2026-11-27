@@ -14,7 +14,8 @@
 
 //! A QUIC client over SCION (`zsnet.quic`): sends a message on a bidirectional stream, finishes the stream and prints
 //! the answer of the server. By default it talks to the helloquic server of scion-apps (scripts/run-quic-server.sh),
-//! which answers "gotcha: <message>". Built with -Dquic.
+//! which answers "gotcha: <message>". Built with -Dquic. The ESP32 firmware (esp32/main/main.zig) runs the same client
+//! through `simpleQuicClient`.
 //!
 //!   simple_quic_client [-t topology.json] [-c ca.pem] [-s server_name] [-d]
 
@@ -30,30 +31,29 @@ const SCION_TOPO_PATH = "../topology/topology.json";
 const TIMEOUT_MS = 10000;
 
 /// The settings of the command line; the ALPN is always `ALPN`.
-const Settings = struct {
+pub const Settings = struct {
     topology_path: []const u8 = SCION_TOPO_PATH,
     ca_pem: ?[]const u8 = null,
     server_name: ?[]const u8 = null,
+    /// The local address of the socket (the ESP32 gives the address of its network interface), otherwise any address.
+    local_addr: ?zsnet.SocketAddr = null,
     debug: bool = false,
 };
 
 const Client = struct {
-    io: std.Io,
     topology: *zsnet.Topology,
     network: zsnet.Network,
     conn: *zsnet.quic.Connection,
-    start: u64,
+    start: i64,
 
-    /// Milliseconds of the monotonic clock.
-    fn timestamp(io: std.Io) u64 {
-        const now = std.Io.Timestamp.now(io, .awake);
-        return @intCast(@divTrunc(now.nanoseconds, std.time.ns_per_ms));
+    /// Milliseconds of the monotonic clock (the library's, which the ESP32 has too).
+    fn timestamp() i64 {
+        return zsnet.monotonicMs();
     }
 
     /// Connects to the server, then queues the message and the end of the stream: they are sent as soon as the
     /// handshake is done.
-    fn init(c: *Client, io: std.Io, settings: Settings) zsnet.Error!void {
-        c.io = io;
+    fn init(c: *Client, settings: Settings) zsnet.Error!void {
         c.topology = zsnet.Topology.fromFile(settings.topology_path) catch |err| {
             zsnet.print("create_network: could not create network (code: {d})\n", .{zsnet.errorCode(err)});
             return err;
@@ -64,7 +64,7 @@ const Client = struct {
 
         const remote_addr: zsnet.SocketAddr = .{ .ip = zsnet.Ip.parse(REMOTE_HOST).?, .port = REMOTE_PORT };
 
-        c.start = timestamp(io);
+        c.start = timestamp();
         c.conn = connect(&c.network, remote_addr, REMOTE_AS, settings) catch |err| {
             zsnet.print("connect_conn: could not connect (code: {d})\n", .{zsnet.errorCode(err)});
             return err;
@@ -102,7 +102,7 @@ const Client = struct {
 
             if (!established and c.conn.isEstablished()) {
                 established = true;
-                zsnet.print("QUIC handshake done ({d} ms), sent \"{s}\"\n", .{ timestamp(c.io) - c.start, MESSAGE });
+                zsnet.print("QUIC handshake done ({d} ms), sent \"{s}\"\n", .{ timestamp() - c.start, MESSAGE });
             }
 
             if (c.conn.read(buf[len .. buf.len - 1])) |n| {
@@ -115,14 +115,14 @@ const Client = struct {
                     zsnet.print("Connection.read: could not read (code: {d})\n", .{zsnet.errorCode(err)});
                     return err;
                 }
-                if (timestamp(c.io) - c.start > TIMEOUT_MS) {
+                if (timestamp() - c.start > TIMEOUT_MS) {
                     zsnet.print("ERROR: no answer after {d} ms\n", .{TIMEOUT_MS});
                     return error.Timeout;
                 }
             }
         }
 
-        zsnet.print("received \"{s}\" ({d} ms)\n", .{ buf[0..len], timestamp(c.io) - c.start });
+        zsnet.print("received \"{s}\" ({d} ms)\n", .{ buf[0..len], timestamp() - c.start });
     }
 };
 
@@ -133,15 +133,16 @@ fn connect(network: *const zsnet.Network, remote_addr: zsnet.SocketAddr, remote_
         .alpn = ALPN,
         .server_name = settings.server_name,
         .ca_pem = settings.ca_pem,
+        .local_addr = settings.local_addr,
         .debug = settings.debug,
     });
 }
 
 /// Connects to the server (REMOTE_AS, REMOTE_HOST, REMOTE_PORT), sends MESSAGE, finishes the stream and prints the
 /// answer.
-fn simpleQuicClient(io: std.Io, settings: Settings) zsnet.Error!void {
+pub fn simpleQuicClient(settings: Settings) zsnet.Error!void {
     var c: Client = undefined;
-    try c.init(io, settings);
+    try c.init(settings);
     defer c.deinit();
     return c.read();
 }
@@ -197,6 +198,6 @@ pub fn main(init: std.process.Init) u8 {
         }
     }
 
-    simpleQuicClient(init.io, settings) catch return 1;
+    simpleQuicClient(settings) catch return 1;
     return 0;
 }

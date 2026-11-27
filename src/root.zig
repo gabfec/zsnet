@@ -174,6 +174,10 @@ pub const quic = struct {
     pub const Options = @import("quic/connection.zig").Options;
 };
 
+/// The monotonic clock of the library (`CLOCK_MONOTONIC`) in milliseconds. It also works on the ESP32, where `std.Io`
+/// has no clock.
+pub const monotonicMs = sys.monotonicMs;
+
 /// Prints to the standard output with the stdio of the C library, which the library prints its own output with (the
 /// debug output of the sockets and of the path lookup), so that the output stays in order.
 pub fn print(comptime fmt: []const u8, args: anytype) void {
@@ -196,4 +200,6 @@ test "the Zig API" {
     try std.testing.expectEqualStrings("1-ff00:0:110 Hops: Empty Path\n", aw.written());
     try std.testing.expectEqual(-3, errorCode(error.NoPaths));
     try std.testing.expectEqualStrings("no paths", errorMessage(error.NoPaths));
+    const start = monotonicMs();
+    try std.testing.expect(start > 0 and monotonicMs() >= start);
 }

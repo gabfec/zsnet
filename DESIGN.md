@@ -266,7 +266,8 @@ policies, selectors and SCMP handlers, `timestamp`, `quic.Connection`, `Error`, 
 `print`); a type's methods are its API. Additions for Zig programs (kept small, with tests): `Socket.open`/`send`/
 `sendTo`/`recv`/`recvFrom`/`getOption`/`setOption`/`setDebug`, `Path.format` and `PathCollection.format` (the text of
 `scion_path_print`/`scion_path_collection_print`, which use them), `Network.loadTrcs`, `timestamp.RxControlBuffer`,
-`quic.Connection`. `tests.zig` references every declaration of `root.zig`, so `zig build check` compiles the Zig API for
+`quic.Connection`, `monotonicMs` (the library's clock, for programs on the ESP32, where `std.Io` has no clock).
+`tests.zig` references every declaration of `root.zig`, so `zig build check` compiles the Zig API for
 every platform (`bootstrap` is `void` on the ESP32).
 
 The examples (`examples/*.zig`) import `zsnet` and nothing else of the library (no `capi`, no `sys`): they are what a
