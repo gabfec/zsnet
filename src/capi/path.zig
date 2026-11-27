@@ -211,41 +211,12 @@ pub export fn scion_path_get_metadata(path: *const Path) callconv(.c) ?*const ty
     return built;
 }
 
-fn writeInterfaces(w: *std.Io.Writer, meta: *const PathMetadata) std.Io.Writer.Error!void {
-    const interfaces = meta.interfaces;
-    if (interfaces.len == 0) return;
-    // Print first AS
-    try w.print("{f} {d}>", .{ interfaces[0].ia, interfaces[0].id });
-    // Print Intermediate ASes
-    for (0..(interfaces.len -| 2) / 2) |i| {
-        const in_intf = interfaces[i * 2 + 1];
-        const out_intf = interfaces[i * 2 + 2];
-        try w.print("{d} {f} {d}>", .{ in_intf.id, in_intf.ia, out_intf.id });
-    }
-    // Print last AS
-    const last = interfaces[interfaces.len - 1];
-    try w.print("{d} {f}", .{ last.id, last.ia });
-}
-
-/// The text `scion_path_print` prints: nothing for a SCION path without metadata (a path of a received packet).
-pub fn writePath(w: *std.Io.Writer, path: *const Path) std.Io.Writer.Error!void {
-    switch (path.path_type) {
-        .empty => try w.writeAll("Hops: Empty Path\n"),
-        .scion => if (path.metadata) |*meta| {
-            try w.writeAll("Hops: [");
-            try writeInterfaces(w, meta);
-            try w.print("] MTU: {d}\n", .{meta.mtu});
-        },
-        _ => {},
-    }
-}
-
-/// Prints a path to stdout.
+/// Prints a path to stdout (`Path.format`).
 pub export fn scion_path_print(path: ?*const Path) callconv(.c) void {
     const p = path orelse return;
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
-    writePath(&aw.writer, p) catch return;
+    p.format(&aw.writer) catch return;
     path_metadata.printText(aw.written());
 }
 
@@ -340,36 +311,12 @@ pub export fn scion_path_collection_as_array(paths: *PathCollection, len: *usize
     return array;
 }
 
-pub fn writeCollection(w: *std.Io.Writer, paths: *const PathCollection) std.Io.Writer.Error!void {
-    if (paths.len() == 0) return;
-    try w.writeAll("Available paths:\n");
-    var length: usize = 0;
-    for (paths.items(), 0..) |path, i| {
-        if (path.path_type == .empty) {
-            if (i == 0) try w.writeAll("0 Hops:\n");
-        } else {
-            const has_interfaces = if (path.metadata) |m| m.interfaces.len > 0 else false;
-            if (!has_interfaces) {
-                try w.print("[{d}]: Path priniting unavailable due to missing metadata.                     (IMPORTANT: deserialized paths can never be printed as the metadata is never present)\n", .{i});
-                continue;
-            }
-            const current_length = path.numHops();
-            if (current_length > length) {
-                length = current_length;
-                try w.print("{d} Hops:\n", .{length});
-            }
-        }
-        try w.print("[{d}]:  ", .{i});
-        try writePath(w, path);
-    }
-}
-
-/// Prints a path collection to stdout.
+/// Prints a path collection to stdout (`PathCollection.format`).
 pub export fn scion_path_collection_print(paths: ?*const PathCollection) callconv(.c) void {
     const c = paths orelse return;
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
-    writeCollection(&aw.writer, c) catch return;
+    c.format(&aw.writer) catch return;
     path_metadata.printText(aw.written());
 }
 

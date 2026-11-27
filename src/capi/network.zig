@@ -44,8 +44,7 @@ pub export fn scion_network(net: **Network, topology: *const Topology) callconv(
 
 /// Loads the TRCs of a directory (its .trc files, PEM or DER) into a network, see `network_trcs.loadTrcs`.
 pub export fn scion_network_load_trcs(net: *Network, dir: [*:0]const u8) callconv(.c) c_int {
-    if (net.trcs == null) net.trcs = network_trcs.TrcStore.create() catch return err.code(error.OutOfMemory);
-    return err.toCode(network_trcs.loadTrcs(net.trcs.?, std.mem.span(dir)));
+    return err.toCode(net.loadTrcs(std.mem.span(dir)));
 }
 
 /// Frees a network.

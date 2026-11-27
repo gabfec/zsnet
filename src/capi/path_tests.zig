@@ -57,8 +57,9 @@ fn threeAses() ![4]PathInterface {
     };
 }
 
-fn text(comptime write: anytype, value: anytype, aw: *std.Io.Writer.Allocating) ![]const u8 {
-    try write(&aw.writer, value);
+/// The text of `Path.format` or `PathCollection.format`, which `scion_path_print` and `scion_path_collection_print` print.
+fn text(value: anytype, aw: *std.Io.Writer.Allocating) ![]const u8 {
+    try aw.writer.print("{f}", .{value});
     return aw.written();
 }
 
@@ -117,22 +118,22 @@ test "text of a path" {
 
     try std.testing.expectEqualStrings(
         "Hops: [1-ff00:0:110 100>101 1-ff00:0:111 102>103 1-ff00:0:112] MTU: 1400\n",
-        try text(api.writePath, path, &aw),
+        try text(path, &aw),
     );
 
     const two = try newPath(2, interfaces[0..2], 1280);
     defer api.scion_path_free(two);
     aw.clearRetainingCapacity();
-    try std.testing.expectEqualStrings("Hops: [1-ff00:0:110 100>101 1-ff00:0:111] MTU: 1280\n", try text(api.writePath, two, &aw));
+    try std.testing.expectEqualStrings("Hops: [1-ff00:0:110 100>101 1-ff00:0:111] MTU: 1280\n", try text(two, &aw));
 
     var empty = Path.empty(Ia.fromRaw(1));
     aw.clearRetainingCapacity();
-    try std.testing.expectEqualStrings("Hops: Empty Path\n", try text(api.writePath, &empty, &aw));
+    try std.testing.expectEqualStrings("Hops: Empty Path\n", try text(&empty, &aw));
 
     // The path of a received packet has no metadata and prints nothing
     var received = Path.init(Ia.fromRaw(1), Ia.fromRaw(2), .scion, &.{});
     aw.clearRetainingCapacity();
-    try std.testing.expectEqualStrings("", try text(api.writePath, &received, &aw));
+    try std.testing.expectEqualStrings("", try text(&received, &aw));
 }
 
 test "text of a collection" {
@@ -154,7 +155,7 @@ test "text of a collection" {
 
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
-    const out = try text(api.writeCollection, &c, &aw);
+    const out = try text(&c, &aw);
 
     const three = "Hops: [1-ff00:0:110 100>101 1-ff00:0:111 102>103 1-ff00:0:112] MTU: 1400\n";
     try std.testing.expect(std.mem.startsWith(u8, out, "Available paths:\n0 Hops:\n[0]:  Hops: Empty Path\n3 Hops:\n[1]:  " ++ three ++ "[2]:  " ++ three ++ "[3]: Path priniting unavailable due to missing metadata."));
@@ -163,7 +164,7 @@ test "text of a collection" {
     var none = PathCollection.init();
     defer none.deinit();
     aw.clearRetainingCapacity();
-    try std.testing.expectEqualStrings("", try text(api.writeCollection, &none, &aw));
+    try std.testing.expectEqualStrings("", try text(&none, &aw));
 }
 
 test "the C layout of the metadata" {

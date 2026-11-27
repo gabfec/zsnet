@@ -219,7 +219,38 @@ pub const Path = struct {
         for (0..header.num_hops) |i| hops[i * HOP_LEN] &= ~alerts;
         hops[found.hop * HOP_LEN] |= found.flag;
     }
+
+    /// The text of `scion_path_print` (`{f}`), for example "Hops: [1-ff00:0:110 1>2 1-ff00:0:111] MTU: 1400\n":
+    /// "Hops: Empty Path\n" for an empty path and nothing for a SCION path without metadata (the path of a received
+    /// packet).
+    pub fn format(self: *const Path, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self.path_type) {
+            .empty => try w.writeAll("Hops: Empty Path\n"),
+            .scion => if (self.metadata) |*meta| {
+                try w.writeAll("Hops: [");
+                try writeInterfaces(w, meta.interfaces);
+                try w.print("] MTU: {d}\n", .{meta.mtu});
+            },
+            _ => {},
+        }
+    }
 };
+
+/// "<IA> <out>><in> <IA> <out>>...<in> <IA>": the ASes of a path with the interfaces between them.
+fn writeInterfaces(w: *std.Io.Writer, interfaces: []const PathInterface) std.Io.Writer.Error!void {
+    if (interfaces.len == 0) return;
+    // The first AS
+    try w.print("{f} {d}>", .{ interfaces[0].ia, interfaces[0].id });
+    // The ASes in between
+    for (0..(interfaces.len -| 2) / 2) |i| {
+        const in_intf = interfaces[i * 2 + 1];
+        const out_intf = interfaces[i * 2 + 2];
+        try w.print("{d} {f} {d}>", .{ in_intf.id, in_intf.ia, out_intf.id });
+    }
+    // The last AS
+    const last = interfaces[interfaces.len - 1];
+    try w.print("{d} {f}", .{ last.id, last.ia });
+}
 
 /// The meta header of a SCION path.
 ///

@@ -250,6 +250,12 @@ pub fn cmsgSpace(data_len: usize) usize {
 /// The size of the `struct scm_timestamping` of the kernel: three timespecs.
 pub const SCM_TIMESTAMPING_LEN = 3 * @sizeOf(sys.timespec);
 
+/// A control buffer for receiving a packet with its timestamp (`Socket.recvMsg`, then `getRx`): it fits the control
+/// message of the kernel timestamps and has the alignment of a control message header.
+pub const RxControlBuffer = struct {
+    bytes: [cmsgSpace(SCM_TIMESTAMPING_LEN)]u8 align(@alignOf(sys.cmsghdr)) = undefined,
+};
+
 fn readTimespecs(data: []const u8) ?[3]sys.timespec {
     if (data.len < SCM_TIMESTAMPING_LEN) return null;
     var out: [3]sys.timespec = undefined;

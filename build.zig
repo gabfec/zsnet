@@ -27,7 +27,7 @@ pub fn build(b: *std.Build) void {
     // The QUIC library (src/quic, scion/scion_quic.h) is compiled into libscion.a with -Dquic: one compilation, so it
     // shares the cryptography and the certificate code with the library (csnet has a separate scion_quic library).
     const quic = b.option(bool, "quic", "Also put the QUIC library scion_quic into libscion.a (default: false)") orelse false;
-    const lib_module = createModuleWith(b, target, optimize, espidf, strip, quic, "src/root.zig");
+    const lib_module = createModuleWith(b, target, optimize, espidf, strip, .{ .quic = quic }, "src/root.zig");
     const lib = b.addLibrary(.{
         .name = "scion",
         .linkage = .static,
@@ -81,6 +81,10 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("bench-native", "Build the benchmark of the Zig Socket (zig-out/bin/bench_native)");
     bench_step.dependOn(&b.addInstallArtifact(bench, .{}).step);
 
+    // The Zig API: the module `zsnet` (src/root.zig without the C API), for packages that depend on zsnet.
+    const zsnet = createModuleWith(b, target, optimize, espidf, strip, .{ .capi = false }, "src/root.zig");
+    b.modules.put(b.graph.arena, "zsnet", zsnet) catch @panic("OOM");
+
     // `zig build check` compiles every declaration of the library (not only what the C API reaches) for the platforms
     // that are supported, without linking: the quick way to see that the code of one platform still builds.
     const check_step = b.step("check", "Compile all code for Linux, macOS, ESP32-C6 and ESP32-S3");
@@ -105,7 +109,7 @@ fn createModule(
     strip: bool,
     root: []const u8,
 ) *std.Build.Module {
-    return createModuleWith(b, target, optimize, espidf, strip, false, root);
+    return createModuleWith(b, target, optimize, espidf, strip, .{}, root);
 }
 
 /// libscion.a for the Xtensa chips: the LLVM IR of the library and of Zig's compiler-rt (for the 128-bit integers, which
@@ -178,12 +182,18 @@ fn createModuleWith(
     optimize: std.builtin.OptimizeMode,
     espidf: bool,
     strip: bool,
-    quic: bool,
+    options: struct {
+        /// The QUIC library in libscion.a (its C API)
+        quic: bool = false,
+        /// The C API (`export fn`), without it the module is only the Zig API
+        capi: bool = true,
+    },
     root: []const u8,
 ) *std.Build.Module {
     const config = b.addOptions();
     config.addOption(bool, "espidf", espidf);
-    config.addOption(bool, "quic", quic);
+    config.addOption(bool, "quic", options.quic);
+    config.addOption(bool, "capi", options.capi);
 
     const module = b.createModule(.{
         .root_source_file = b.path(root),

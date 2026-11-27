@@ -416,3 +416,44 @@ test "quic_waits_for_a_silent_server" {
 
     scion_quic_close(conn.?);
 }
+
+test "quic_zig_api_round_trip" {
+    const Connection = @import("connection.zig").Connection;
+    var f = Fixture.init();
+    defer f.deinit();
+    var server = TestServer.start(&f, .echo, .{});
+    const ca = try readTestFile("ca.pem");
+    defer sys.allocator.free(ca);
+    const addr = try sockaddr.fromRaw(@ptrCast(&server.addr), @sizeOf(sys.sockaddr_in));
+    const conn = try Connection.connect(&f.network, addr, f.ia(), .{ .alpn = ALPN, .server_name = SERVER_NAME, .ca_pem = ca });
+
+    try conn.write("hello ");
+    try conn.write("Zig");
+    try conn.shutdown();
+    const start = sys.monotonicMs();
+    while (!conn.isEstablished()) {
+        try conn.wait(50);
+        try testing.expect(sys.monotonicMs() - start < TIMEOUT_MS);
+    }
+    var buf: [64]u8 = undefined;
+    var len: usize = 0;
+    while (true) {
+        const n = conn.read(buf[len..]) catch |e| switch (e) {
+            error.WouldBlock => {
+                try conn.wait(50);
+                try testing.expect(sys.monotonicMs() - start < TIMEOUT_MS);
+                continue;
+            },
+            else => return e,
+        };
+        if (n == 0) break;
+        len += n;
+    }
+    try testing.expectEqualStrings("echo: hello Zig", buf[0..len]);
+
+    conn.close();
+    server.stop();
+    defer server.free();
+    try testing.expect(server.received_fin);
+    try testing.expectEqualStrings("hello Zig", server.received);
+}

@@ -44,6 +44,8 @@ fn refAll(comptime T: type) void {
 
 /// References every declaration of every module, which compiles them (`src/check.zig` does it for `zig build check`).
 pub fn referenceAll() void {
+    // The Zig API
+    refAll(@import("root.zig"));
     refAll(@import("sys.zig"));
     refAll(@import("error.zig"));
     refAll(@import("ia.zig"));
@@ -88,6 +90,7 @@ pub fn referenceAll() void {
     refAll(@import("quic/ranges.zig"));
     refAll(@import("quic/tls.zig"));
     refAll(@import("quic/conn.zig"));
+    refAll(@import("quic/connection.zig"));
     refAll(@import("capi/topology.zig"));
     refAll(@import("capi/network.zig"));
     if (!config.espidf) {

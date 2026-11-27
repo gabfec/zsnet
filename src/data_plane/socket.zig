@@ -194,6 +194,15 @@ pub const Socket = struct {
         return self;
     }
 
+    /// Creates a UDP socket (`.udp`) or an SCMP socket (`.scmp`, a raw socket) of the address family, see `create`.
+    pub fn open(family: AddrFamily, protocol: Proto, network: ?*const Network) Error!*Socket {
+        const sock_type = switch (protocol) {
+            .udp => SOCK_DGRAM,
+            .scmp => SOCK_RAW,
+        };
+        return create(family.toRaw(), sock_type, @backingInt(protocol), network);
+    }
+
     /// Closes the file descriptor and frees everything, including the socket itself.
     pub fn destroy(self: *Socket) void {
         if (self.fd >= 0) {
@@ -503,6 +512,33 @@ pub const Socket = struct {
         return 0;
     }
 
+    /// Sends `data` in one packet to the destination the socket is connected to (`scion_send`). Returns the number of
+    /// bytes sent; `error.NotConnected` if the socket is not connected.
+    pub fn send(self: *Socket, data: []const u8) Error!usize {
+        if (self.network == null) return error.NetworkUnknown;
+        return self.sendMsg(data, .connected, Ia.fromRaw(0), null, 0);
+    }
+
+    /// Sends `data` in one packet to `dst` in the AS `dst_ia` (`scion_sendto`), over `path`, or with a null `path`
+    /// over a path the socket fetches (it needs a network then). Returns the number of bytes sent.
+    pub fn sendTo(self: *Socket, data: []const u8, dst: SocketAddr, dst_ia: Ia, path: ?*const Path) Error!usize {
+        return self.sendMsg(data, .{ .addr = dst }, dst_ia, path, 0);
+    }
+
+    /// Receives one packet into `buf` (`scion_recv`); returns the number of bytes received. A longer packet is cut to
+    /// the length of `buf`.
+    pub fn recv(self: *Socket, buf: []u8) Error!usize {
+        return (try self.recvFrom(buf, null)).len;
+    }
+
+    /// Receives one packet into `buf` (`scion_recvfrom`): the message tells its length and its sender. If `path` is
+    /// given, the path the packet took is stored in it (create it with `Path.initReceiving` so that receiving does not
+    /// allocate memory); reverse it to answer the sender.
+    pub fn recvFrom(self: *Socket, buf: []u8, path: ?*Path) Error!RecvMsg {
+        const iov = [_]sys.iovec{.{ .base = buf.ptr, .len = buf.len }};
+        return self.recvMsg(&iov, null, 0, path);
+    }
+
     /// Receives a packet into the buffers. The headers are received in a buffer on the stack and the packet continues
     /// in the buffers of the caller, so the data is copied once, within the buffers, and no memory is allocated. Data
     /// that is longer than the buffers is truncated (MSG_TRUNC). If `path` is given, the path the packet took is
@@ -746,6 +782,25 @@ pub const Socket = struct {
                 timestamp.flagsChanged(self, std.mem.readInt(i32, value[0..4], @import("builtin").cpu.arch.endian()));
             }
         }
+    }
+
+    /// Gets a socket option as a value of type `T` (an integer, a struct like `timeval`, ...), see `getOpt`. A value that
+    /// the system returns shorter than `T` is padded with zeros.
+    pub fn getOption(self: *const Socket, comptime T: type, level: c_int, name: c_int) Error!T {
+        var value = std.mem.zeroes(T);
+        _ = try self.getOpt(level, name, std.mem.asBytes(&value));
+        return value;
+    }
+
+    /// Sets a socket option to a value of any type (an integer, a struct like `timeval`, ...), see `setOpt`.
+    pub fn setOption(self: *Socket, level: c_int, name: c_int, value: anytype) Error!void {
+        return self.setOpt(level, name, std.mem.asBytes(&value));
+    }
+
+    /// The debug mode of the library (`SCION_SO_DEBUG`): the socket prints the paths it fetches and the path of every
+    /// packet it sends.
+    pub fn setDebug(self: *Socket, debug: bool) void {
+        self.debug = debug;
     }
 
     /// The address of the socket. `error.NotBound` if the socket is not bound and `error.SrcAddrUnknown` if the source

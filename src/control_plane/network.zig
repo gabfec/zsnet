@@ -14,9 +14,11 @@
 
 //! The network context (csnet: lib/control_plane/network.c): what a socket needs to talk to the SCION network.
 
+const Error = @import("../error.zig").Error;
 const Topology = @import("topology.zig").Topology;
 const AddrFamily = @import("../addr.zig").AddrFamily;
-const TrcStore = @import("network_trcs.zig").TrcStore;
+const network_trcs = @import("network_trcs.zig");
+const TrcStore = network_trcs.TrcStore;
 
 /// A network. The C handle `struct scion_network *` is a `*Network` allocated with `sys.allocator`.
 pub const Network = struct {
@@ -41,8 +43,32 @@ pub const Network = struct {
         self.topology.release();
     }
 
+    /// Loads the TRCs of a directory (its .trc files, PEM or DER, see `network_trcs.loadTrcs`), with which the network
+    /// verifies the paths it fetches and leaves out those that cannot be verified (`scion_network_load_trcs`). Load
+    /// them before the sockets are created: a socket keeps a copy of the network (`clone`).
+    pub fn loadTrcs(self: *Network, dir_path: []const u8) Error!void {
+        if (self.trcs == null) self.trcs = try TrcStore.create();
+        return network_trcs.loadTrcs(self.trcs.?, dir_path);
+    }
+
     /// The local address family of the network (the one of the control service address).
     pub fn localAddrFamily(self: *const Network) AddrFamily {
         return self.topology.local_addr_family;
     }
 };
+
+test "Network.loadTrcs creates the store of the TRCs" {
+    const testing = @import("std").testing;
+    const topology = try Topology.fromFile("minimal.json");
+    defer topology.release();
+    var network = Network.init(topology);
+    defer network.deinit();
+    try testing.expect(!network_trcs.hasTrcs(&network));
+    try testing.expectError(error.FileNotFound, network.loadTrcs("missing"));
+    try network.loadTrcs("trcs");
+    try testing.expect(network_trcs.hasTrcs(&network));
+    // A copy, as a socket keeps it, shares the TRCs
+    var copy = network.clone();
+    defer copy.deinit();
+    try testing.expect(network_trcs.hasTrcs(&copy));
+}

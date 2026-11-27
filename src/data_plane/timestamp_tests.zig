@@ -137,9 +137,10 @@ test "receive_timestamp_of_the_kernel" {
     try setTimestamping(receiver, x.SOF_TIMESTAMPING_SOFTWARE | x.SOF_TIMESTAMPING_RX_SOFTWARE);
     fx.waitForKernelTimestamping();
 
-    var control: fx.ControlBuffer = .{};
+    // The buffer for programs fits the control message of the timestamps
+    var control: timestamp.RxControlBuffer = .{};
     const before = now();
-    const controllen = try sendAndReceive(&f, sender, receiver, ctrl(&control));
+    const controllen = try sendAndReceive(&f, sender, receiver, &control.bytes);
 
     const t = try timestamp.getRx(receiver, control.bytes[0..controllen]);
     const after = now();

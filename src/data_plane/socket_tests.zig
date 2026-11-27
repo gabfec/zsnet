@@ -1328,3 +1328,46 @@ test "socket_peek_skips_ignored_packets" {
     try testing.expectError(error.WouldBlock, recv(receiver, &buf, sys.MSG_DONTWAIT));
     try testing.expectEqual(2, record.count);
 }
+
+test "socket_open_send_recv_and_options" {
+    var f = Fixture.init();
+    defer f.deinit();
+
+    const scmp_sock = try Socket.open(.inet, .scmp, &f.network);
+    defer scmp_sock.destroy();
+    try testing.expectEqual(socket.Proto.scmp, scmp_sock.protocol);
+    try testing.expectError(error.NetworkAddrFamilyMismatch, Socket.open(.inet6, .udp, &f.network));
+
+    const server = try Socket.open(.inet, .udp, &f.network);
+    defer server.destroy();
+    bindLoopback(server);
+    try server.setOption(sys.SOL_SOCKET, std.c.SO.RCVTIMEO, sys.timeval{ .sec = 1, .usec = 0 });
+    try testing.expectEqual(1, (try server.getOption(sys.timeval, sys.SOL_SOCKET, std.c.SO.RCVTIMEO)).sec);
+    server.setDebug(true);
+    try testing.expectEqual(1, try server.getOption(c_int, sys.SOL_SOCKET, socket.SCION_SO_DEBUG));
+    server.setDebug(false);
+
+    const client = try Socket.open(.inet, .udp, &f.network);
+    defer client.destroy();
+    try testing.expectError(error.NotConnected, client.send("x"));
+    try client.connect(boundAddress(server), f.ia());
+    try client.setOption(sys.SOL_SOCKET, std.c.SO.RCVTIMEO, sys.timeval{ .sec = 1, .usec = 0 });
+    try testing.expectEqual(4, try client.send("ping"));
+
+    // The server answers over the reversed path of the packet
+    var buf: [16]u8 = undefined;
+    var path = try Path.initReceiving(Ia.fromRaw(0));
+    defer path.deinit();
+    const msg = try server.recvFrom(&buf, &path);
+    try testing.expectEqualStrings("ping", buf[0..msg.len]);
+    try testing.expectEqual(f.ia(), msg.src_ia);
+    try path.reverse();
+    try testing.expectEqual(4, try server.sendTo("pong", msg.src, msg.src_ia, &path));
+    try testing.expectEqual(4, try client.recv(&buf));
+    try testing.expectEqualStrings("pong", buf[0..4]);
+
+    // Without a network, a socket needs a path to send
+    const networkless = try Socket.open(.inet, .udp, null);
+    defer networkless.destroy();
+    try testing.expectError(error.NetworkUnknown, networkless.send("x"));
+}

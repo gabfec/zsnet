@@ -166,6 +166,31 @@ pub const PathCollection = struct {
         }
         return new_current;
     }
+
+    /// The text of `scion_path_collection_print` (`{f}`): "Available paths:" and the paths (`Path.format`) grouped by
+    /// their number of hops; nothing for an empty collection.
+    pub fn format(self: *const PathCollection, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.len() == 0) return;
+        try w.writeAll("Available paths:\n");
+        var length: usize = 0;
+        for (self.items(), 0..) |path, i| {
+            if (path.path_type == .empty) {
+                if (i == 0) try w.writeAll("0 Hops:\n");
+            } else {
+                const has_interfaces = if (path.metadata) |m| m.interfaces.len > 0 else false;
+                if (!has_interfaces) {
+                    try w.print("[{d}]: Path priniting unavailable due to missing metadata.                     (IMPORTANT: deserialized paths can never be printed as the metadata is never present)\n", .{i});
+                    continue;
+                }
+                const current_length = path.numHops();
+                if (current_length > length) {
+                    length = current_length;
+                    try w.print("{d} Hops:\n", .{length});
+                }
+            }
+            try w.print("[{d}]:  {f}", .{ i, path });
+        }
+    }
 };
 
 fn destroyPath(path: *Path) void {
