@@ -33,7 +33,8 @@ The following examples are available:
 - `simple_quic_client.zig`: Shows how to use the QUIC client (`zsnet.quic.Connection`; `scion/scion_quic.h` is the C API
   of the same client): sends a message on a QUIC stream and prints the answer. Built with `-Dquic`;
   requires a running `scripts/run-quic-server.sh`. Options: `-t topology.json`, `-c ca.pem` (verify the server),
-  `-s server_name`, `-d` (QUIC packet log).
+  `-s server_name`, `-d` (QUIC packet log). The ESP32 firmware (`esp32/main/main.zig`) runs the same client
+  (`simpleQuicClient`) with `CONFIG_CSNET_QUIC`.
 
 - `scmp_error.zig`: Shows how to catch and decode SCMP errors when sending packets. Requires a running
   `scmp_error_generator` (`zig build run-scmp_error_generator`); both stay in the local AS.

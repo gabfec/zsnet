@@ -213,7 +213,12 @@ parsing is our own (`Ip.parse`): `std.Io.net` is not used.
 
 `esp32/` is the project of csnet's example with the Zig library: `esp32/components/scion/zig.cmake` runs `zig build
 -Dtarget=<riscv32|xtensa>-freestanding -Dcpu=<chip>` and links the result as a prebuilt library with `REQUIRES esp_libc
-lwip vfs`. For Xtensa, build.zig (`xtensaLibrary`) compiles the library and compiler-rt from their LLVM IR with
+lwip vfs`. The firmware itself is Zig on the Zig API (`esp32/main/main.zig`, csnet's `main.c`): the project sets the
+build property `SCION_ZIG_APP`, and the component builds `libscion.a` with `-Dapp=esp32/main/main.zig
+-Dsdkconfig=<sdkconfig.zig>` (build.zig `appModule`: the program with the imports `zsnet`, `sdkconfig`, the project's
+CONFIG_ values written by `sdkconfig_zig.cmake`, and `simple_quic_client`, the example's QUIC client) instead of the C
+API. `esp32/main/idf.zig` declares the IDF functions it calls; `esp32/main/idf_shim.c` holds the calls that need C
+(initializer macros, bit-field structs of led_strip). For Xtensa, build.zig (`xtensaLibrary`) compiles the library and compiler-rt from their LLVM IR with
 `private` changed into `internal` (`tools/xtensa_ir.zig`), around a bug of the fork's Xtensa backend, see
 esp32/README.md. What the library calls from the IDF is declared in `src/sys/espidf.zig` (the unresolved symbols of the Rust library
 and of this one are the same set: `lwip_*`, `close`, `poll`, `fcntl`, `ioctl`, `open`, `read`, `write`, `clock_gettime`,

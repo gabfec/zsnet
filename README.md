@@ -74,6 +74,8 @@ ctest --test-dir build -L unit
   CMake target `scion_quic` exists as in csnet.
 - The examples are Zig programs on the Zig API (csnet's are C programs on the C API), with the same arguments and
   output (where a message names a function, it is the Zig one); `zig build examples` builds them instead of CMake.
+- The ESP32 firmware (`esp32/main`) is a Zig program on the Zig API as well, compiled with the library for the chip
+  (`-Dapp`, see [esp32/README.md](esp32/README.md)); csnet's is C on the C API.
 
 ## Zig API
 
