@@ -6,7 +6,6 @@ include(CTest)
 option(BUILD_LIB "build the Zig library" ON)
 option(BUILD_CMD "build command line tools" ON)
 option(BUILD_TESTS "build tests (the Zig unit tests and the C end-to-end tests)" OFF)
-option(BUILD_EXAMPLES "build the C examples" OFF)
 option(BUILD_QUIC "build the QUIC library scion_quic (plain Zig, see src/quic)" OFF)
 option(BUILD_BENCHMARKS "build the benchmarks (needs a C++ compiler)" OFF)
 
@@ -24,9 +23,6 @@ set(CMAKE_C_STANDARD 11)
 set(ALLOW_DUPLICATE_CUSTOM_TARGETS TRUE)
 set(BUILD_TESTING ${BUILD_TESTS})
 
-# The dependencies of the examples that use make would otherwise be built with one job.
-cmake_host_system_information(RESULT JOBS QUERY NUMBER_OF_LOGICAL_CORES)
-
 # ExternalProject does not pass the compiler launchers (for example ccache) on to the dependencies.
 include(ExternalProject)
 set(DEPENDENCY_LAUNCHER_ARGS -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
@@ -41,7 +37,7 @@ endif ()
 # ---------------------------------------------------------------------------------------------------------------------
 # The library: built by `zig build`, imported as the CMake target `scion`, exactly like csnet's `scion` target.
 # ---------------------------------------------------------------------------------------------------------------------
-if (BUILD_LIB OR BUILD_CMD OR BUILD_TESTS OR BUILD_EXAMPLES OR BUILD_BENCHMARKS)
+if (BUILD_LIB OR BUILD_CMD OR BUILD_TESTS OR BUILD_BENCHMARKS)
     if (ZIG_EXECUTABLE)
         set(ZIG ${ZIG_EXECUTABLE})
     else ()
@@ -106,10 +102,6 @@ endif ()
 
 if (BUILD_CMD OR BUILD_TESTING)
     add_subdirectory(cmd)
-endif ()
-
-if (BUILD_EXAMPLES)
-    add_subdirectory(examples)
 endif ()
 
 if (BUILD_TESTING)

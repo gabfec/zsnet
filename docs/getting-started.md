@@ -1,8 +1,13 @@
 # Getting Started
 
-This guide will help you get started using the zsnet library in your C application. You can either follow this
-step-by-step walkthrough or refer to the example programs in the `./examples` directory. The complete API documentation
-is available [here](https://scionproto-contrib.github.io/csnet/scion_8h.html).
+This guide will help you get started using the zsnet library in your C application. The complete API documentation is
+available [here](https://scionproto-contrib.github.io/csnet/scion_8h.html). The C programs of zsnet that use this API
+are the command line tools in `./cmd` and the end-to-end tests in `./tests/e2e`.
+
+The example programs in the `./examples` directory are Zig programs that do the same with the Zig API of zsnet (the
+module `zsnet`, see the [main README](../README.md#zig-api) and [examples/README.md](../examples/README.md)): each step
+below has its Zig counterpart there, for example `zsnet.Topology.fromFile` for `scion_topology_from_file` and
+`zsnet.Socket.open` for `scion_socket`.
 
 In this guide, we will show how to connect to the **locally running** test network in `./network/scion-testnet` that you
 should have already set up. In case you want to connect to a different SCION network, you have to provide your own

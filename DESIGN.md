@@ -5,8 +5,11 @@ zsnet is a Zig port of `../csnet` (the C implementation of SCION for end hosts a
 the C source is the specification, rsnet shows a complete, tested reading of it). Rules:
 
 * The **C API is unchanged**: the headers in `include/scion/*.h` are copied verbatim from csnet, and the Zig library
-  (`libscion.a`) exports exactly those symbols from `src/capi/*.zig`. Examples (`examples/*.c`), the command line tools
-  (`cmd/*.c`) and the e2e tests (`tests/e2e/*.c`) stay in C and are built by CMake against the Zig library.
+  (`libscion.a`) exports exactly those symbols from `src/capi/*.zig`. The command line tools (`cmd/*.c`) and the e2e
+  tests (`tests/e2e/*.c`) stay in C and are built by CMake against the Zig library.
+* The **Zig API** is the module `zsnet` (`src/root.zig`, built without the C API: see "The Zig API" below). The
+  examples (`examples/*.zig`, csnet's examples with the same arguments and output) are Zig programs on it, built by
+  `zig build examples`; they must not use the C API.
 * The library itself is plain Zig on the platform layer `src/sys.zig`. There are **no dependencies**: no C library
   code, no package of the Zig package manager (the firmware build has no network access), only `std` where it is small:
   HTTP/2 + HPACK + gRPC framing, a protobuf reader, DNS messages, an HTTP/1.1 client and gzip inflate are written
@@ -35,9 +38,11 @@ zig build -Doptimize=debug|safe|fast|small   (default small; strip with -Dstrip=
 zig build test                          all unit tests (Debug, host); -Dtest-filter=<text> runs only matching tests
 zig build check                         compiles ALL declarations (not just what is reachable from the C API) for
                                         x86_64-linux, aarch64-macos, riscv32 esp32c6 and xtensa esp32s3, no linking
+zig build examples [-Dquic]             the examples (examples/*.zig) in zig-out/bin, zig-out/topology/topology.json
+zig build run-<example> -- <args>       builds and runs an example in zig-out/bin (it reads ../topology/topology.json)
 zig build -Dtarget=riscv32-freestanding -Dcpu=esp32c6      the library for the ESP32-C6
 zig build -Dtarget=xtensa-freestanding  -Dcpu=esp32s3      the library for the ESP32-S3
-cmake -B build -DBUILD_TESTS=ON -DBUILD_CMD=ON -DBUILD_EXAMPLES=ON && cmake --build build && ctest -L unit
+cmake -B build -DBUILD_TESTS=ON -DBUILD_CMD=ON && cmake --build build && ctest -L unit
 cd esp32 && idf.py set-target esp32c6 && idf.py build     the firmware (needs the ESP-IDF; see esp32/README.md)
 ```
 
@@ -187,7 +192,8 @@ bandwidths and internal hops 0, unset geo `{NaN, NaN, NULL}`.
 
 C strings arrive as `[*:0]const u8`; use `std.mem.span`. Formatting goes through `std.Io.Writer` (`{f}` calls the
 `format(self, w)` method of `Ia`, `Ip`, `SocketAddr`; `Ia.str` writes to a fixed buffer). Printing to the terminal uses
-`sys.print` (stdio of the C library: the output of the library and of the C examples stays in order). IP address
+`sys.print` (stdio of the C library: the output of the library and of the C programs stays in order; the Zig programs
+print with `zsnet.print`, which goes through it as well). IP address
 parsing is our own (`Ip.parse`): `std.Io.net` is not used.
 
 ### Tests
@@ -235,17 +241,37 @@ src/control_plane/pki/{der,cert,cert_chain,trc}.zig   DER, X.509, CMS: csnet's p
 src/control_plane/network_trcs.zig      the TRCs of a network (TrcStore, reference counted and shared by the sockets of
                                         the network), loading, chain verification, fetching chains and TRC updates
 src/control_plane/segment.zig           verification of the AS entries of the segments when the network has TRCs
-src/quic/{crypto,tls,ranges,conn,root}.zig   the QUIC client: initial secrets and packet protection, TLS 1.3 client,
+src/quic/{crypto,tls,ranges,conn}.zig  the QUIC client: initial secrets and packet protection, TLS 1.3 client,
                                         range sets, the transport (packets, ACKs, recovery, flow control, the stream)
-                                        and the C API scion_quic_* on top of the C socket API (like csnet's quic.c)
-src/quic/quic_tests.zig, src/quic_tests.zig  `zig build test-quic`: the C API of the QUIC client against csnet's QUIC
-                                        test server (tests/quic, C with ngtcp2/picotls/mbedTLS, built by CMake)
+src/quic/connection.zig                 the Zig API of the client (`Connection`: a `Conn` on a SCION `Socket`)
+src/quic/root.zig                       the C API scion_quic_* on top of `connection.zig`
+src/quic/quic_tests.zig, src/quic_tests.zig  `zig build test-quic`: the QUIC client (its C API, and its Zig API) against
+                                        csnet's QUIC test server (tests/quic, C with ngtcp2/picotls/mbedTLS, built by
+                                        CMake)
 benchmarks/                             csnet's bench_socket.cc against the Zig library
 ```
 
 `zig build -Dquic` compiles `src/quic/root.zig` into `libscion.a` (config option `quic`); without it, the library has
-no QUIC code. The QUIC code calls the SCION socket through the exported C functions (declared `extern` in
-`src/quic/root.zig`), exactly as csnet's `quic.c` does.
+no QUIC code. The QUIC connection (`src/quic/connection.zig`) uses the SCION socket through its Zig API (csnet's
+`quic.c` uses the C socket API); the C API of `src/quic/root.zig` wraps the connection.
+
+## The Zig API
+
+`src/root.zig` is the root of two things: the static library `libscion.a` (its `comptime` block references the
+`src/capi/*.zig` files, whose `export fn`s are the C API) and the module `zsnet` that `build.zig` exports, the Zig API.
+The build option `capi` (`config.capi`, default true) decides whether the C API is referenced: the module `zsnet` is
+built with `capi = false`, so Zig programs do not get the exported C symbols. The Zig API is a list of `pub const`
+aliases of the library's own types and functions (`Topology`, `Network`, `Socket`, `Path`, `PathCollection`, the
+policies, selectors and SCMP handlers, `timestamp`, `quic.Connection`, `Error`, ...) plus a few helpers (`fetchPaths`,
+`print`); a type's methods are its API. Additions for Zig programs (kept small, with tests): `Socket.open`/`send`/
+`sendTo`/`recv`/`recvFrom`/`getOption`/`setOption`/`setDebug`, `Path.format` and `PathCollection.format` (the text of
+`scion_path_print`/`scion_path_collection_print`, which use them), `Network.loadTrcs`, `timestamp.RxControlBuffer`,
+`quic.Connection`. `tests.zig` references every declaration of `root.zig`, so `zig build check` compiles the Zig API for
+every platform (`bootstrap` is `void` on the ESP32).
+
+The examples (`examples/*.zig`) import `zsnet` and nothing else of the library (no `capi`, no `sys`): they are what a
+user of the Zig API writes. `zig build examples` installs them as `<name>_example` (and `simple_quic_client` with
+`-Dquic`) with the topology file they read.
 
 ## Work packages
 

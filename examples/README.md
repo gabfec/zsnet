@@ -1,39 +1,57 @@
 ## Examples
 
-This directory contains examples for using the csnet library on UNIX-like systems. As mentioned in
-the [main README](../README.md#requirements), running the examples **requires a running SCION network**. Some examples
-have additional requirements documented below.
+The examples of csnet as Zig programs on the Zig API of zsnet (the module `zsnet`, `src/root.zig`), for UNIX-like
+systems. They behave like csnet's C examples: same arguments, same output. As mentioned in the
+[main README](../README.md#requirements), running most of them **requires a running SCION network**. Some examples have
+additional requirements documented below.
+
+```bash
+zig build examples                 # zig-out/bin/<name>_example and zig-out/topology/topology.json
+zig build examples -Dquic          # also zig-out/bin/simple_quic_client
+zig build run-udp                  # builds and runs one example in zig-out/bin
+zig build run-paths -- <trc-dir>   # with arguments
+```
+
+The examples read the topology of the local AS from `../topology/topology.json`, relative to the directory they run in.
+`zig build examples` installs it into `zig-out/topology/topology.json`: `topology/topology.json` if it exists, otherwise
+`topology/topology.default.json`, like the CMake build does for the tools. Run them in `zig-out/bin`, as
+`zig build run-<name>` does. `-Doptimize=debug|safe|fast|small` applies to them as to the library.
 
 The following examples are available:
 
-- `udp.c`: Shows how to send and receive a UDP packet. Requires a running `scripts/run-testserver.sh`.
+- `udp.zig`: Shows how to send and receive a UDP packet. Requires a running `scripts/run-testserver.sh`.
 
-- `paths.c`: Shows how to fetch the available paths to a specific destination in the network. Run it with a directory
+- `paths.zig`: Shows how to fetch the available paths to a specific destination in the network. Run it with a directory
   of TRCs, e.g. `network/scion-testnet/topos/default/certs`, to verify the paths.
 
-- `choose_path.c`: Shows how to send a packet over a specific path in the network. Requires a running
+- `choose_path.zig`: Shows how to send a packet over a specific path in the network. Requires a running
   `scripts/run-testserver.sh`.
 
-- `server.c`: Shows how to implement a simple server that receives incoming packets. Run `scripts/run-testclient.sh` to
-  receive a packet.
+- `server.zig`: Shows how to implement a simple server that receives incoming packets and answers them over the reversed
+  path. Run `scripts/run-testclient.sh` to receive a packet.
 
-- `simple_quic_client.c`: Shows how to use the QUIC library (`scion/scion_quic.h`, see
-  [docs/quic.md](../docs/quic.md)): sends a message on a QUIC stream and prints the answer. Requires `-DBUILD_QUIC=ON`
-  and a running `scripts/run-quic-server.sh`. Also runs on the ESP32 (see [esp32/README.md](../esp32/README.md)).
+- `simple_quic_client.zig`: Shows how to use the QUIC client (`zsnet.quic.Connection`; `scion/scion_quic.h` is the C API
+  of the same client): sends a message on a QUIC stream and prints the answer. Built with `-Dquic`;
+  requires a running `scripts/run-quic-server.sh`. Options: `-t topology.json`, `-c ca.pem` (verify the server),
+  `-s server_name`, `-d` (QUIC packet log).
 
-- `scmp_error.c`: Shows how to catch and decode SCMP errors when sending packets. Requires a running `scmp_error_generator.c`.
+- `scmp_error.zig`: Shows how to catch and decode SCMP errors when sending packets. Requires a running
+  `scmp_error_generator` (`zig build run-scmp_error_generator`); both stay in the local AS.
 
-- `policy.c`: Shows how to use a custom path policy. Requires a running `scripts/run-testserver.sh`.
+- `policy.zig`: Shows how to use a custom path policy. Requires a running `scripts/run-testserver.sh`.
 
-- `selector.c`: Shows how to implement a custom path selector that sends each packet over the next path and skips the
+- `selector.zig`: Shows how to implement a custom path selector that sends each packet over the next path and skips the
   paths that SCMP errors reported as down. Requires a running `scripts/run-testserver.sh`.
 
-- `bootstrapper.c`: Shows how to use the bootstrapper. Requires you to be in a network where DNS-bootstrapping is
+- `bootstrapper.zig`: Shows how to use the bootstrapper. Requires you to be in a network where DNS-bootstrapping is
   configured, e.g. in the ETHZ network (via VPN for example).
 
-- `messages.c`: Shows how to use send and receive messages. Requires a running `scripts/run-testserver.sh`.
+- `messages.zig`: Shows how to send and receive messages of several buffers. Requires a running
+  `scripts/run-testserver.sh`.
 
-- `timestamps.c`: Shows how to get the timestamps of a sent and a received packet. Run it with the name of a network
-  interface to try hardware timestamps.
+- `timestamps.zig`: Shows how to get the timestamps of a sent and a received packet. It sends a packet to itself, so it
+  needs no server. Run it with the name of a network interface to try hardware timestamps.
 
-- `features.c`: Showcases some additional features of the library. Requires a running `scripts/run-testserver.sh`.
+- `features.zig`: Showcases some additional features of the library. Requires a running `scripts/run-testserver.sh`.
+
+The C API (`include/scion/`) is used by the command line tools in `cmd/` and the end-to-end tests in `tests/e2e`.

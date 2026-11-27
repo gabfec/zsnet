@@ -5,6 +5,8 @@
 //!   zig build test                 the unit tests (always Debug, always for the host; -Dtest-filter=<text> for some)
 //!   zig build check                compiles everything for Linux, macOS, ESP32-C6 and ESP32-S3 without linking
 //!   zig build -Dquic               with the QUIC library (scion/scion_quic.h) in libscion.a
+//!   zig build examples             the examples (examples/*.zig, on the Zig API: the module `zsnet`) in zig-out/bin;
+//!                                  -Dquic adds the QUIC client; zig build run-<example> -- <args> runs one
 //!   zig build test-quic -Dquic-test-libs=<a.a> -Dquic-test-libs=<b.a> ...   the tests of the QUIC library against the C test server
 //!                                  of csnet (ngtcp2, picotls, mbedTLS: built by CMake, see tests/quic)
 //!   zig build -Dtarget=riscv32-freestanding -Dcpu=esp32c6    for the ESP32-C6 (ESP-IDF)
@@ -81,9 +83,11 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("bench-native", "Build the benchmark of the Zig Socket (zig-out/bin/bench_native)");
     bench_step.dependOn(&b.addInstallArtifact(bench, .{}).step);
 
-    // The Zig API: the module `zsnet` (src/root.zig without the C API), for packages that depend on zsnet.
+    // The Zig API: the module `zsnet` (src/root.zig without the C API), for the examples and for packages that depend
+    // on zsnet.
     const zsnet = createModuleWith(b, target, optimize, espidf, strip, .{ .capi = false }, "src/root.zig");
     b.modules.put(b.graph.arena, "zsnet", zsnet) catch @panic("OOM");
+    if (!espidf) addExamples(b, target, optimize, strip, quic, zsnet);
 
     // `zig build check` compiles every declaration of the library (not only what the C API reaches) for the platforms
     // that are supported, without linking: the quick way to see that the code of one platform still builds.
@@ -98,6 +102,72 @@ pub fn build(b: *std.Build) void {
         const check_module = createModule(b, b.resolveTargetQuery(t.query), .small, t.espidf, true, "src/check.zig");
         const check = b.addObject(.{ .name = "check", .root_module = check_module });
         check_step.dependOn(&check.step);
+    }
+}
+
+/// The example programs of examples/ (csnet's examples on the Zig API).
+const examples = [_][]const u8{
+    "bootstrapper",
+    "choose_path",
+    "features",
+    "messages",
+    "paths",
+    "policy",
+    "scmp_error",
+    "scmp_error_generator",
+    "selector",
+    "server",
+    "timestamps",
+    "udp",
+};
+
+/// `zig build examples` installs the examples into zig-out/bin as `<name>_example` (and `simple_quic_client` with
+/// -Dquic), with zig-out/topology/topology.json, the topology they read (../topology/topology.json from zig-out/bin):
+/// topology/topology.json if there is one, topology/topology.default.json otherwise, like the CMake build.
+/// `zig build run-<name> -- <arguments>` builds and runs one in zig-out/bin.
+fn addExamples(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    strip: bool,
+    quic: bool,
+    zsnet: *std.Build.Module,
+) void {
+    const examples_step = b.step("examples", "Build the examples (zig-out/bin/<name>_example, with -Dquic also simple_quic_client)");
+
+    b.dependOnDirectoryContents(b.path("topology"));
+    const has_topology = if (b.root.access(b.graph.io, "topology/topology.json", .{})) true else |_| false;
+    const topology = b.path(if (has_topology) "topology/topology.json" else "topology/topology.default.json");
+    const install_topology = b.addInstallFile(topology, "topology/topology.json");
+    examples_step.dependOn(&install_topology.step);
+
+    var names: [examples.len + 1]struct { name: []const u8, exe: []const u8 } = undefined;
+    for (examples, names[0..examples.len]) |name, *n| n.* = .{ .name = name, .exe = b.fmt("{s}_example", .{name}) };
+    names[examples.len] = .{ .name = "simple_quic_client", .exe = "simple_quic_client" };
+    // The QUIC client only with -Dquic, like the QUIC library
+    const count = if (quic) names.len else examples.len;
+
+    for (names[0..count]) |n| {
+        const module = b.createModule(.{
+            .root_source_file = b.path(b.fmt("examples/{s}.zig", .{n.name})),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .single_threaded = true,
+            .strip = strip,
+        });
+        module.addImport("zsnet", zsnet);
+        const exe = b.addExecutable(.{ .name = n.exe, .root_module = module });
+        const install = b.addInstallArtifact(exe, .{});
+        examples_step.dependOn(&install.step);
+
+        const run = b.addRunArtifact(exe);
+        run.setCwd(.{ .relative = .{ .base = .install_bin } });
+        run.addPassthruArgs();
+        run.step.dependOn(&install.step);
+        run.step.dependOn(&install_topology.step);
+        const run_step = b.step(b.fmt("run-{s}", .{n.name}), b.fmt("Run the example {s} in zig-out/bin (arguments after --)", .{n.name}));
+        run_step.dependOn(&run.step);
     }
 }
 
