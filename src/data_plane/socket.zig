@@ -40,6 +40,7 @@ const sockaddr = @import("../util/sockaddr.zig");
 const packet_mod = @import("packet.zig");
 const Packet = packet_mod.Packet;
 const udp_mod = @import("udp.zig");
+const Checksum = @import("checksum.zig").Checksum;
 const PathCache = @import("path_cache.zig").PathCache;
 const capi_types = @import("../capi/types.zig");
 
@@ -449,6 +450,12 @@ pub const Socket = struct {
             const udp: udp_mod.Udp = .{ .src_port = src.port, .dst_port = dst.port, .data_length = @intCast(data_len) };
             const n = try udp.serialize(&udp_hdr);
             packet.payload_len = @intCast(udp.len());
+
+            var checksum = Checksum.init(&packet, packet.payload_len, @backingInt(Proto.udp));
+            checksum.add(udp_hdr[0..n]);
+            checksum.addIov(data, data_len);
+            std.mem.writeInt(u16, udp_hdr[6..8], checksum.finish(), .big);
+
             iov[iov_len] = .{ .base = &udp_hdr, .len = n };
             iov_len += 1;
         } else {
@@ -642,6 +649,15 @@ pub const Socket = struct {
             data_len = packet.payload_len;
         } else {
             return null;
+        }
+
+        // The checksum of a UDP message covers the whole message, so it is only verified if the message fit in the
+        // buffers. The message starts in the head buffer and continues at the start of the buffers of the caller.
+        if (!truncated and packet.next_hdr == @backingInt(Proto.udp)) {
+            var checksum = Checksum.init(&packet, packet.payload_len, packet.next_hdr);
+            checksum.add(head_payload);
+            checksum.addIov(@ptrCast(bufs), payload_len - head_payload_len);
+            if (checksum.finish() != 0) return null;
         }
 
         // Determine sender address

@@ -34,8 +34,8 @@ pub const Udp = struct {
         return UDP_HDR_LEN + @as(usize, self.data_length);
     }
 
-    /// Writes the header (not the data) into `buf`; returns `UDP_HDR_LEN`. `error.BufTooSmall`. The checksum is 0,
-    /// which SCION accepts as csnet does.
+    /// Writes the header (not the data) into `buf`; returns `UDP_HDR_LEN`. `error.BufTooSmall`. The checksum is 0:
+    /// the socket sets it.
     pub fn serialize(self: Udp, buf: []u8) Error!usize {
         if (UDP_HDR_LEN + @as(usize, self.data_length) > std.math.maxInt(u16)) return error.MsgTooLarge;
         if (buf.len < UDP_HDR_LEN) return error.BufTooSmall;
@@ -43,7 +43,7 @@ pub const Udp = struct {
         std.mem.writeInt(u16, buf[0..2], self.src_port, .big);
         std.mem.writeInt(u16, buf[2..4], self.dst_port, .big);
         std.mem.writeInt(u16, buf[4..6], @intCast(self.len()), .big);
-        // TODO calculate checksum
+        // The socket sets the checksum, which covers the SCION header and the data
         std.mem.writeInt(u16, buf[6..8], 0, .big);
         return UDP_HDR_LEN;
     }

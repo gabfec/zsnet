@@ -37,6 +37,10 @@ const Dest = socket.Dest;
 const timestamp = @import("timestamp.zig");
 const fx = @import("socket_fixture.zig");
 const ts = @import("test_support.zig");
+const packet_mod = @import("packet.zig");
+const Packet = packet_mod.Packet;
+const Checksum = @import("checksum.zig").Checksum;
+const UDP_HDR_LEN = @import("udp.zig").UDP_HDR_LEN;
 
 const gpa = sys.allocator;
 const Fixture = fx.Fixture;
@@ -1253,6 +1257,26 @@ test "socket_sendmsg_too_many_buffers" {
     try testing.expectError(error.MsgTooLarge, sender.sendMsgV(&iov, .{ .addr = loopbackAddr(30000) }, f.ia(), null, 0));
 }
 
+/// Adds the message of a raw packet, with its checksum, to the checksum. The result is 0 if the checksum is correct.
+fn verifyChecksum(buf: []const u8) !u16 {
+    const packet = try Packet.deserialize(buf);
+    try testing.expectEqual(buf.len, packet.len());
+    var checksum = Checksum.init(&packet, packet.payload_len, packet.next_hdr);
+    checksum.add(packet.payload);
+    return checksum.finish();
+}
+
+/// Sets the checksum of a raw packet that a test changed, so that only the change makes it invalid.
+fn refreshChecksum(buf: []u8) !void {
+    const packet = try Packet.deserialize(buf);
+    const offset = packet.hdrLen() + @as(usize, if (packet.next_hdr == @backingInt(socket.Proto.udp)) 6 else 2);
+    const field = buf[offset..][0..2];
+    std.mem.writeInt(u16, field, 0, .big);
+    var checksum = Checksum.init(&packet, packet.payload_len, packet.next_hdr);
+    checksum.add(packet.payload);
+    std.mem.writeInt(u16, field, checksum.finish(), .big);
+}
+
 test "socket_connected_ignores_other_ases" {
     var f = Fixture.init();
     defer f.deinit();
@@ -1271,7 +1295,8 @@ test "socket_connected_ignores_other_ases" {
     var packet: [128]u8 = undefined;
     const length = sys.recvFd(receiver.fd, &packet, packet.len, 0);
     try testing.expect(length >= well_formed_hdr_len);
-    std.mem.writeInt(u64, packet[@import("packet.zig").CMN_HDR_LEN + 8 ..][0..8], local_ia.raw() + 1, .big);
+    std.mem.writeInt(u64, packet[packet_mod.CMN_HDR_LEN + 8 ..][0..8], local_ia.raw() + 1, .big);
+    try refreshChecksum(packet[0..@intCast(length)]);
     try fx.injectPacket(receiver_addr, packet[0..@intCast(length)]);
 
     try testing.expectEqual(4, try sendTo(peer, "peer", receiver_addr, local_ia));
@@ -1327,6 +1352,86 @@ test "socket_peek_skips_ignored_packets" {
     try testing.expectError(error.WouldBlock, recv(receiver, &buf, sys.MSG_PEEK));
     try testing.expectError(error.WouldBlock, recv(receiver, &buf, sys.MSG_DONTWAIT));
     try testing.expectEqual(2, record.count);
+}
+
+/// Captures a packet from a sender to a receiver at the underlying socket of the receiver.
+fn capturePacket(sender: *Socket, receiver: *Socket, data: []const u8, dst_ia: Ia, packet: []u8) ![]u8 {
+    try testing.expectEqual(data.len, try sendTo(sender, data, boundAddress(receiver), dst_ia));
+    const length = sys.recvFd(receiver.fd, packet.ptr, packet.len, 0);
+    try testing.expect(length >= well_formed_hdr_len);
+    return packet[0..@intCast(length)];
+}
+
+/// Injects changed packets, then sends a valid one, which is the only one that is received.
+fn expectOnlyValidPacketReceived(sender: *Socket, receiver: *Socket, local_ia: Ia) !void {
+    try testing.expectEqual(2, try sendTo(sender, "ok", boundAddress(receiver), local_ia));
+    var buf: [16]u8 = undefined;
+    try testing.expectEqual(2, (try recv(receiver, &buf, 0)).len);
+    try testing.expectEqualStrings("ok", buf[0..2]);
+    try testing.expectError(error.WouldBlock, recv(receiver, &buf, sys.MSG_DONTWAIT));
+}
+
+test "socket_udp_checksum_is_sent" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const sender = f.boundUdp();
+    defer sender.destroy();
+    const receiver = f.boundUdp();
+    defer receiver.destroy();
+    setReceiveTimeout(receiver, 1000);
+
+    // Odd and even lengths
+    for ([_][]const u8{ "", "a", "hello", "hello!" }) |data| {
+        var packet: [128]u8 = undefined;
+        const captured = try capturePacket(sender, receiver, data, f.ia(), &packet);
+        try testing.expectEqual(0, try verifyChecksum(captured));
+    }
+}
+
+test "socket_udp_checksum_of_several_buffers" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const sender = f.udp();
+    defer sender.destroy();
+    const receiver = f.boundUdp();
+    defer receiver.destroy();
+    setReceiveTimeout(receiver, 1000);
+
+    const iov = [_]sys.iovec_const{ .{ .base = "hel", .len = 3 }, .{ .base = "lo!", .len = 3 } };
+    try testing.expectEqual(6, try sender.sendMsgV(&iov, .{ .addr = boundAddress(receiver) }, f.ia(), null, 0));
+
+    var packet: [128]u8 = undefined;
+    const length = sys.recvFd(receiver.fd, &packet, packet.len, 0);
+    try testing.expect(length > 0);
+    try testing.expectEqual(0, try verifyChecksum(packet[0..@intCast(length)]));
+}
+
+test "socket_ignores_wrong_checksums" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const sender = f.boundUdp();
+    defer sender.destroy();
+    const receiver = f.boundUdp();
+    defer receiver.destroy();
+    const receiver_addr = boundAddress(receiver);
+    const local_ia = f.ia();
+    setReceiveTimeout(receiver, 1000);
+
+    var buf: [128]u8 = undefined;
+    const packet = try capturePacket(sender, receiver, "data", local_ia, &buf);
+
+    // A changed byte of the data
+    var changed: [128]u8 = undefined;
+    @memcpy(changed[0..packet.len], packet);
+    changed[packet.len - 1] ^= 0x01;
+    try fx.injectPacket(receiver_addr, changed[0..packet.len]);
+
+    // No checksum, as earlier versions sent. It is in the UDP header, before the 4 bytes of data.
+    @memcpy(changed[0..packet.len], packet);
+    std.mem.writeInt(u16, changed[packet.len - 4 - UDP_HDR_LEN + 6 ..][0..2], 0, .big);
+    try fx.injectPacket(receiver_addr, changed[0..packet.len]);
+
+    try expectOnlyValidPacketReceived(sender, receiver, local_ia);
 }
 
 test "socket_open_send_recv_and_options" {
