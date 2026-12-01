@@ -1406,6 +1406,60 @@ test "socket_udp_checksum_of_several_buffers" {
     try testing.expectEqual(0, try verifyChecksum(packet[0..@intCast(length)]));
 }
 
+// The checksum of an SCMP message is in the buffers of the caller, which are not changed. The header of the message
+// can be split over them.
+test "socket_scmp_checksum_is_sent" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const sender = f.scmp();
+    defer sender.destroy();
+    const receiver = f.scmp();
+    defer receiver.destroy();
+    bindLoopback(sender);
+    bindLoopback(receiver);
+    setReceiveTimeout(receiver, 1000);
+
+    const data = [_]u8{ 1, 2, 3 };
+    const echo: scmp.ScmpEcho = .{ .kind = .echo_request, .id = 7, .seqno = 3, .data = &data };
+    var request: [scmp.SCMP_ECHO_HDR_LEN + data.len]u8 = undefined;
+    try echo.serialize(&request);
+    request[2] = 0xde;
+    request[3] = 0xad;
+    const original = request;
+
+    const iov = [_]sys.iovec_const{
+        .{ .base = &request, .len = 1 },
+        .{ .base = request[1..], .len = 0 },
+        .{ .base = request[1..], .len = 2 },
+        .{ .base = request[3..], .len = request.len - 3 },
+    };
+    try testing.expectEqual(request.len, try sender.sendMsgV(&iov, .{ .addr = boundAddress(receiver) }, f.ia(), null, 0));
+    try testing.expectEqualSlices(u8, &original, &request);
+
+    var packet: [128]u8 = undefined;
+    const length: usize = @intCast(sys.recvFd(receiver.fd, &packet, packet.len, 0));
+    try testing.expect(length > request.len);
+    try testing.expectEqual(0, try verifyChecksum(packet[0..length]));
+
+    // Only the checksum differs from the message of the caller
+    const message = packet[length - request.len .. length];
+    try testing.expectEqualSlices(u8, request[0..2], message[0..2]);
+    try testing.expectEqualSlices(u8, request[4..], message[4..]);
+}
+
+test "socket_scmp_message_shorter_than_header" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const sender = f.scmp();
+    defer sender.destroy();
+    const receiver = f.scmp();
+    defer receiver.destroy();
+    bindLoopback(receiver);
+
+    const message = [_]u8{ 0x80, 0x00, 0x00 };
+    try testing.expectError(error.PacketFieldInvalid, sendTo(sender, &message, boundAddress(receiver), f.ia()));
+}
+
 test "socket_ignores_wrong_checksums" {
     var f = Fixture.init();
     defer f.deinit();
@@ -1432,6 +1486,35 @@ test "socket_ignores_wrong_checksums" {
     try fx.injectPacket(receiver_addr, changed[0..packet.len]);
 
     try expectOnlyValidPacketReceived(sender, receiver, local_ia);
+}
+
+// An SCMP error with a wrong checksum does not reach the handler.
+test "socket_ignores_wrong_scmp_checksums" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const generator = f.scmp();
+    defer generator.destroy();
+    const sock = f.udp();
+    defer sock.destroy();
+    bindLoopback(generator);
+    bindLoopback(sock);
+    const sock_addr = boundAddress(sock);
+    setReceiveTimeout(sock, 1000);
+
+    var record: ErrorRecord = .{};
+    sock.setScmpErrorHandler(.{ .ctx = &record, .func = recordError });
+
+    const err = [_]u8{ 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb };
+    try testing.expectEqual(err.len, try sendTo(generator, &err, sock_addr, f.ia()));
+    var packet: [128]u8 = undefined;
+    const length: usize = @intCast(sys.recvFd(sock.fd, &packet, packet.len, 0));
+    try testing.expect(length > 0);
+    packet[length - 1] ^= 0x01;
+    try fx.injectPacket(sock_addr, packet[0..length]);
+
+    var buf: [16]u8 = undefined;
+    try testing.expectError(error.WouldBlock, recv(sock, &buf, sys.MSG_DONTWAIT));
+    try testing.expectEqual(0, record.count);
 }
 
 test "socket_open_send_recv_and_options" {

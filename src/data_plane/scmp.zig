@@ -21,6 +21,7 @@ const Ia = @import("../ia.zig").Ia;
 const Path = @import("path.zig").Path;
 const PathCollection = @import("../common/path_collection.zig").PathCollection;
 
+/// The type, code and checksum that every SCMP message starts with.
 pub const SCMP_HDR_LEN = 4;
 pub const SCMP_ECHO_HDR_LEN = SCMP_HDR_LEN + 4;
 pub const SCMP_TRACEROUTE_LEN = 24;
@@ -152,8 +153,7 @@ pub const ScmpEcho = struct {
         if (buf.len < self.len()) return error.BufTooSmall;
         buf[0] = @backingInt(self.kind);
         buf[1] = 0;
-        // The checksum is not calculated
-        std.mem.writeInt(u16, buf[2..4], 0, .big);
+        std.mem.writeInt(u16, buf[2..4], 0, .big); // The socket sets the checksum, which covers the SCION header
         std.mem.writeInt(u16, buf[4..6], self.id, .big);
         std.mem.writeInt(u16, buf[6..8], self.seqno, .big);
         @memcpy(buf[SCMP_ECHO_HDR_LEN..self.len()], self.data);
@@ -190,7 +190,7 @@ pub const ScmpTraceroute = struct {
         if (buf.len < SCMP_TRACEROUTE_LEN) return error.BufTooSmall;
         buf[0] = @backingInt(self.kind);
         buf[1] = 0;
-        std.mem.writeInt(u16, buf[2..4], 0, .big);
+        std.mem.writeInt(u16, buf[2..4], 0, .big); // The socket sets the checksum, which covers the SCION header
         std.mem.writeInt(u16, buf[4..6], self.id, .big);
         std.mem.writeInt(u16, buf[6..8], self.seqno, .big);
         std.mem.writeInt(u64, buf[8..16], self.ia.raw(), .big);
@@ -251,7 +251,7 @@ pub const ScmpError = struct {
         return SCMP_HDR_LEN + info_len + self.packet.len;
     }
 
-    /// Without the checksum. `error.BufTooSmall`, `error.PacketFieldInvalid` for an unknown type.
+    /// The checksum is 0: the socket sets it. `error.BufTooSmall`, `error.PacketFieldInvalid` for an unknown type.
     pub fn serialize(self: ScmpError, buf: []u8) Error!void {
         const info_len = errorInfoLen(self.kind) orelse return error.PacketFieldInvalid;
         const total = self.len();
@@ -259,7 +259,7 @@ pub const ScmpError = struct {
 
         buf[0] = @backingInt(self.kind);
         buf[1] = self.code;
-        std.mem.writeInt(u16, buf[2..4], 0, .big);
+        std.mem.writeInt(u16, buf[2..4], 0, .big); // The socket sets the checksum, which covers the SCION header
 
         const info = buf[SCMP_HDR_LEN .. SCMP_HDR_LEN + info_len];
         @memset(info, 0);

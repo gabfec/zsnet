@@ -420,8 +420,8 @@ pub const Socket = struct {
         if (data_len > std.math.maxInt(u16)) return error.MsgTooLarge;
         if (data.len > IOV_MAX) return error.MsgTooLarge;
 
-        // The header of the packet is followed by the path, the header of the UDP packet, if there is one, and the
-        // data. They are sent together as the vectors of one message.
+        // The header of the packet is followed by the path, the header of the UDP or SCMP message and the data. They
+        // are sent together as the vectors of one message, so nothing is copied or allocated.
         var packet: Packet = .{
             .version = 0,
             .traffic_class = 0,
@@ -438,6 +438,7 @@ pub const Socket = struct {
         };
         var packet_hdr: [packet_mod.MAX_HDR_LEN]u8 = undefined;
         var udp_hdr: [udp_mod.UDP_HDR_LEN]u8 = undefined;
+        var scmp_hdr: [scmp.SCMP_HDR_LEN]u8 = undefined;
         var iov: [IOV_MAX + 3]sys.iovec_const = undefined;
         var iov_len: usize = 1;
 
@@ -458,13 +459,34 @@ pub const Socket = struct {
 
             iov[iov_len] = .{ .base = &udp_hdr, .len = n };
             iov_len += 1;
-        } else {
-            packet.payload_len = @intCast(data_len);
-        }
 
-        for (data) |v| {
-            iov[iov_len] = v;
-            iov_len += 1;
+            for (data) |v| {
+                iov[iov_len] = v;
+                iov_len += 1;
+            }
+        } else {
+            if (data_len < scmp.SCMP_HDR_LEN) return error.PacketFieldInvalid;
+            packet.payload_len = @intCast(data_len);
+
+            // The checksum is in the message of the caller, which is not changed. Its header is sent from a copy that
+            // has the checksum, followed by the rest of the message.
+            var skip: usize = scmp.SCMP_HDR_LEN;
+            const rest = iov[iov_len + 1 ..][0..data.len];
+            for (data, rest) |part, *r| {
+                const copied = @min(part.len, skip);
+                @memcpy(scmp_hdr[scmp.SCMP_HDR_LEN - skip ..][0..copied], part.base[0..copied]);
+                skip -= copied;
+                r.* = .{ .base = part.base + copied, .len = part.len - copied };
+            }
+
+            std.mem.writeInt(u16, scmp_hdr[2..4], 0, .big);
+            var checksum = Checksum.init(&packet, packet.payload_len, @backingInt(Proto.scmp));
+            checksum.add(&scmp_hdr);
+            checksum.addIov(rest, data_len - scmp.SCMP_HDR_LEN);
+            std.mem.writeInt(u16, scmp_hdr[2..4], checksum.finish(), .big);
+
+            iov[iov_len] = .{ .base = &scmp_hdr, .len = scmp_hdr.len };
+            iov_len += 1 + data.len;
         }
 
         const hdr_len = try packet.serialize(&packet_hdr);
@@ -651,9 +673,9 @@ pub const Socket = struct {
             return null;
         }
 
-        // The checksum of a UDP message covers the whole message, so it is only verified if the message fit in the
-        // buffers. The message starts in the head buffer and continues at the start of the buffers of the caller.
-        if (!truncated and packet.next_hdr == @backingInt(Proto.udp)) {
+        // The checksum covers the whole message, so it is only verified if the message fit in the buffers. The message
+        // starts in the head buffer and continues at the start of the buffers of the caller.
+        if (!truncated) {
             var checksum = Checksum.init(&packet, packet.payload_len, packet.next_hdr);
             checksum.add(head_payload);
             checksum.addIov(@ptrCast(bufs), payload_len - head_payload_len);

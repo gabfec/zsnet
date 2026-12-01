@@ -125,7 +125,19 @@ const udp_ipv6_packet = [_]u8{
     0x6f,
 };
 
+// SCMP echo request from 198.51.100.7 to 192.0.2.1, identifier 0x1234, sequence number 7 and the data "abc", checksum
+// 0xbb18
+const scmp_echo_packet = [_]u8{
+    0x00, 0x00, 0x00, 0x01, 0xca, 0x09, 0x00, 0x0b,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xff, 0x00,
+    0x00, 0x00, 0x01, 0x10, 0x00, 0x02, 0xff, 0x00,
+    0x00, 0x00, 0x02, 0x22, 0xc0, 0x00, 0x02, 0x01,
+    0xc6, 0x33, 0x64, 0x07, 0x80, 0x00, 0xbb, 0x18,
+    0x12, 0x34, 0x00, 0x07, 0x61, 0x62, 0x63,
+};
+
 const UDP_CHECKSUM_OFFSET = 6;
+const SCMP_CHECKSUM_OFFSET = 2;
 
 /// Computes the checksum of the message of a packet with its checksum field set to 0, as a sender does.
 fn expectChecksum(buf: []const u8, checksum_offset: usize, expected: u16) !void {
@@ -158,9 +170,14 @@ test "checksum_udp_ipv6" {
     try expectChecksum(&udp_ipv6_packet, UDP_CHECKSUM_OFFSET, 0x4dbc);
 }
 
+test "checksum_scmp" {
+    try expectChecksum(&scmp_echo_packet, SCMP_CHECKSUM_OFFSET, 0xbb18);
+}
+
 test "checksum_verifies_correct_messages" {
     try std.testing.expectEqual(0, try verify(&udp_ipv4_packet));
     try std.testing.expectEqual(0, try verify(&udp_ipv6_packet));
+    try std.testing.expectEqual(0, try verify(&scmp_echo_packet));
 }
 
 // The checksum covers the pseudo-header, so a change of an address is detected as well as a change of the message.
