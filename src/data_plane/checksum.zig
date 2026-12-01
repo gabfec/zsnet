@@ -51,9 +51,22 @@ pub const Checksum = struct {
     /// Adds a part of the message to the checksum.
     pub fn add(self: *Checksum, buf: []const u8) void {
         // The sum does not depend on the byte order (RFC 1071, section 2), so the words are added in the byte order
-        // of the host, 8 bytes at a time, and the folded sum is converted once
-        var sum: u64 = 0;
+        // of the host, 8 bytes at a time, and the folded sum is converted once. Four independent sums of 8 bytes, which
+        // keep their carries, let the processor add in parallel. A carry out of 64 bits is worth 1, as 2^64 = 1 modulo
+        // 2^16 - 1.
+        var sums: [4]u64 = @splat(0);
+        var carries: [4]u64 = @splat(0);
         var i: usize = 0;
+        while (i + 32 <= buf.len) : (i += 32) {
+            inline for (&sums, &carries, 0..) |*s, *c, k| {
+                const words = std.mem.readInt(u64, buf[i + 8 * k ..][0..8], .native);
+                s.* +%= words;
+                c.* += @intFromBool(s.* < words);
+            }
+        }
+
+        var sum: u64 = 0;
+        for (sums, carries) |s, c| sum += (s & 0xffffffff) + (s >> 32) + c;
         while (i + 8 <= buf.len) : (i += 8) {
             const words = std.mem.readInt(u64, buf[i..][0..8], .native);
             sum += (words & 0xffffffff) + (words >> 32);
@@ -224,4 +237,28 @@ test "checksum_iov_stops_at_length" {
     var checksum = Checksum.init(&packet, packet.payload_len, packet.next_hdr);
     checksum.addIov(&iov, packet.payload_len);
     try std.testing.expectEqual(0, checksum.finish());
+}
+
+// The sum of 32 bytes at a time with their carries is the sum of the 16-bit words, also for long parts of 0xff bytes,
+// which carry the most, and at any offset.
+test "checksum_of_long_parts" {
+    var random: [300]u8 = undefined;
+    var x: u32 = 1;
+    for (&random) |*b| {
+        x = x *% 1103515245 +% 12345;
+        b.* = @truncate(x >> 16);
+    }
+    const ones: [300]u8 = @splat(0xff);
+    for ([_][]const u8{ &random, &ones }) |data| {
+        for ([_]usize{ 0, 1, 7 }) |start| {
+            for (start..data.len + 1) |end| {
+                const part = data[start..end];
+                var sum: u64 = 0;
+                for (0..part.len) |j| sum += if (j % 2 == 0) @as(u64, part[j]) << 8 else part[j];
+                var checksum: Checksum = .{};
+                checksum.add(part);
+                try std.testing.expectEqual(~fold(sum), checksum.finish());
+            }
+        }
+    }
 }
