@@ -350,3 +350,61 @@ test "update_trcs_without_trcs" {
     defer t.network.deinit();
     try testing.expectError(error.TrcInvalid, updateTrcs(&t.network, 1, 1, 2, testing_pki.VALID_TIME));
 }
+
+const NUM_THREADS = 8;
+const NUM_ROUNDS = 20;
+
+/// What each client thread of csnet's e2e test server_with_multiple_clients does: load the TRCs into its own network,
+/// verify a certificate chain against them and a signature with the chain. It starts when it can read a byte from the
+/// pipe `start_fd`. Returns null if all of it succeeded.
+fn loadAndVerify(arg: ?*anyopaque) callconv(.c) ?*anyopaque {
+    const start_fd: c_int = @intCast(@intFromPtr(arg));
+    var byte: [1]u8 = undefined;
+    if (sys.readFd(start_fd, &byte, 1) != 1) return @ptrFromInt(1);
+    loadAndVerifyOnce() catch return @ptrFromInt(1);
+    return null;
+}
+
+fn loadAndVerifyOnce() !void {
+    var t = try testNetwork();
+    defer t.topology.release();
+    defer t.network.deinit();
+    try t.network.loadTrcs("trcs");
+    var chain = try loadChain();
+    defer chain.deinit();
+    try verifyChain(&t.network, &chain, testing_pki.VALID_TIME);
+    const message = testing_pki.load("message");
+    defer gpa.free(message);
+    const signature = testing_pki.load("message.sig");
+    defer gpa.free(signature);
+    try chain.verifySignature(.ecdsa_with_sha256, &.{message}, signature);
+}
+
+// Several threads load TRCs and verify at the same time (csnet: test_load_and_verify_concurrently, for the race in the
+// initialization of mbedTLS's PSA). The library has no global state of its own and std.crypto needs no initialization,
+// so the threads only share the C library (malloc, files). The library is built single threaded, like the test, so
+// the threads are those of the C library, as a C program that links the library would create them.
+test "load_and_verify_concurrently" {
+    var num_failed: usize = 0;
+    for (0..NUM_ROUNDS) |_| {
+        // The threads wait for a byte each, so that they start at the same time
+        var start: [2]c_int = undefined;
+        try testing.expectEqual(0, std.c.pipe(&start));
+        defer _ = sys.closeFd(start[0]);
+        defer _ = sys.closeFd(start[1]);
+
+        var threads: [NUM_THREADS]std.c.pthread_t = undefined;
+        for (&threads) |*thread| {
+            const arg: ?*anyopaque = @ptrFromInt(@as(usize, @intCast(start[0])));
+            try testing.expectEqual(.SUCCESS, std.c.pthread_create(thread, null, loadAndVerify, arg));
+        }
+        const go: [NUM_THREADS]u8 = @splat(0);
+        try testing.expectEqual(NUM_THREADS, sys.writeFd(start[1], &go, go.len));
+        for (threads) |thread| {
+            var failed: ?*anyopaque = undefined;
+            try testing.expectEqual(.SUCCESS, std.c.pthread_join(thread, &failed));
+            num_failed += @intFromBool(failed != null);
+        }
+    }
+    try testing.expectEqual(0, num_failed);
+}
