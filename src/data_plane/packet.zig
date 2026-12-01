@@ -115,13 +115,15 @@ pub const Packet = struct {
 
     /// Reads the header of a packet, without copying: the path header and the payload point into `buf`. The buffer
     /// only needs to hold the header, the payload may continue elsewhere. `error.NotEnoughData`,
-    /// `error.PacketFieldInvalid`, `error.BufTooSmall` as in csnet.
+    /// `error.PacketFieldInvalid` (also for a version other than 0), `error.BufTooSmall` as in csnet.
     pub fn deserialize(buf: []const u8) Error!Packet {
         if (buf.len < CMN_HDR_LEN) return error.NotEnoughData;
 
         var pkt: Packet = .{};
         const first_line = std.mem.readInt(u32, buf[0..4], .big);
         pkt.version = @intCast((first_line >> 28) & 0xff);
+        // Only version 0 of the SCION header is defined
+        if (pkt.version != 0) return error.PacketFieldInvalid;
         pkt.traffic_class = @intCast((first_line >> 20) & 0xff);
         pkt.flow_id = first_line & 0xfffff;
         pkt.next_hdr = buf[4];
@@ -360,6 +362,13 @@ test "deserialize_scion_packet_truncated_path" {
     buf[5] = (EMPTY_PATH_HDR_LEN + 4) / 4;
     buf[8] = @intFromEnum(PathType.scion);
     try expectDeserializeFails(buf[0 .. EMPTY_PATH_HDR_LEN + 2], error.NotEnoughData);
+}
+
+// Only version 0 of the SCION header is defined.
+test "deserialize_scion_packet_unknown_version" {
+    var buf = empty_path_packet;
+    buf[0] |= 0x10;
+    try expectDeserializeFails(&buf, error.PacketFieldInvalid);
 }
 
 test "packet_round_trip_ipv6_addresses" {

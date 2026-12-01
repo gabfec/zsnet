@@ -1517,6 +1517,26 @@ test "socket_ignores_wrong_scmp_checksums" {
     try testing.expectEqual(0, record.count);
 }
 
+test "socket_ignores_unknown_versions" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const sender = f.boundUdp();
+    defer sender.destroy();
+    const receiver = f.boundUdp();
+    defer receiver.destroy();
+    const receiver_addr = boundAddress(receiver);
+    const local_ia = f.ia();
+    setReceiveTimeout(receiver, 1000);
+
+    // The version is not covered by the checksum
+    var buf: [128]u8 = undefined;
+    const packet = try capturePacket(sender, receiver, "data", local_ia, &buf);
+    packet[0] |= 0x10;
+    try fx.injectPacket(receiver_addr, packet);
+
+    try expectOnlyValidPacketReceived(sender, receiver, local_ia);
+}
+
 test "socket_open_send_recv_and_options" {
     var f = Fixture.init();
     defer f.deinit();
