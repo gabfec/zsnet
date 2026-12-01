@@ -9,7 +9,7 @@ HPACK, gRPC framing, protobuf, DNS, HTTP/1.1, gzip, the X.509/CMS parsing and th
 `std.crypto`) are part of the library. See [DESIGN.md](DESIGN.md) for the structure and
 [esp32/README.md](esp32/README.md) for the ESP32.
 
-> **Status:** in sync with csnet ed865b6. `zig build test` runs 465 tests (2 skipped on Linux), `zig build test-quic`
+> **Status:** in sync with csnet 0c3d185. `zig build test` runs 483 tests (2 skipped on Linux), `zig build test-quic`
 > runs the 14 tests of the QUIC client against csnet's QUIC test server (ngtcp2 + picotls), `ctest -L unit` passes, the
 > command line tools link against the library and the Zig examples build (`zig build examples -Dquic`). Nothing has run
 > against a real SCION network, and the firmware has not run on a chip. It builds for the ESP32-C6 and the ESP32-S3; the S3 needs a
@@ -64,7 +64,9 @@ ctest --test-dir build -L unit
   A certificate is parsed and its chain verified by zsnet's own code, with the checks of mbedTLS that csnet relies on
   (names compared byte for byte, unknown critical extensions rejected).
 - The library is single threaded (as before), so the TRCs of a network have no lock; a socket shares the TRCs of the
-  network it was created with.
+  network it was created with. It has no global state and `std.crypto` needs no initialization, so threads that each
+  use their own network can load TRCs and verify at the same time (the test of csnet 6c7d607, whose fix of mbedTLS's
+  threading does not apply).
 - The QUIC client is zsnet's own (`src/quic`), csnet uses ngtcp2 with picotls or quictls. It supports
   TLS_AES_128_GCM_SHA256 with X25519 (no HelloRetryRequest), server certificates with ECDSA P-256/P-384 keys (no RSA),
   no Retry, version negotiation, key update, connection migration or 0-RTT; ACKs are sent right away, congestion

@@ -260,6 +260,17 @@ benchmarks/                             csnet's bench_socket.cc against the Zig 
 no QUIC code. The QUIC connection (`src/quic/connection.zig`) uses the SCION socket through its Zig API (csnet's
 `quic.c` uses the C socket API); the C API of `src/quic/root.zig` wraps the connection.
 
+## Sync with csnet 0c3d185 (checksums)
+
+```
+src/data_plane/checksum.zig             the checksum of UDP and SCMP messages over the pseudo-header, with four sums
+                                        that count their carries (csnet compiles its loop with -O3, here it has the
+                                        optimization mode of the library)
+src/data_plane/socket.zig               sets the checksum when sending (the SCMP header is sent from a copy) and ignores
+                                        received messages with a wrong checksum and packets for another AS
+src/data_plane/packet.zig               deserialize rejects a header version other than 0
+```
+
 ## The Zig API
 
 `src/root.zig` is the root of two things: the static library `libscion.a` (its `comptime` block references the
