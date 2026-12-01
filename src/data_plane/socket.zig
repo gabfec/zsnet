@@ -649,6 +649,11 @@ pub const Socket = struct {
         const truncated = raw_msg.flags & sys.MSG_TRUNC != 0;
         if (!truncated and received_len < hdr_len + packet.payload_len) return null;
 
+        // Packet is for another AS
+        if (self.network) |n| {
+            if (packet.dst_ia != n.topology.ia) return null;
+        }
+
         // The part of the payload that was received, and the part of it that is in the head buffer
         const payload_len = @min(received_len - hdr_len, packet.payload_len);
         const head_payload_len = @min(head_len - hdr_len, payload_len);

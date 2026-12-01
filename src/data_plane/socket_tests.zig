@@ -1517,6 +1517,27 @@ test "socket_ignores_wrong_scmp_checksums" {
     try testing.expectEqual(0, record.count);
 }
 
+test "socket_ignores_other_destination_ases" {
+    var f = Fixture.init();
+    defer f.deinit();
+    const sender = f.boundUdp();
+    defer sender.destroy();
+    const receiver = f.boundUdp();
+    defer receiver.destroy();
+    const receiver_addr = boundAddress(receiver);
+    const local_ia = f.ia();
+    setReceiveTimeout(receiver, 1000);
+
+    var buf: [128]u8 = undefined;
+    const packet = try capturePacket(sender, receiver, "data", local_ia, &buf);
+    std.mem.writeInt(u64, packet[packet_mod.CMN_HDR_LEN..][0..8], local_ia.raw() + 1, .big);
+    try refreshChecksum(packet);
+    try testing.expectEqual(0, try verifyChecksum(packet));
+    try fx.injectPacket(receiver_addr, packet);
+
+    try expectOnlyValidPacketReceived(sender, receiver, local_ia);
+}
+
 test "socket_ignores_unknown_versions" {
     var f = Fixture.init();
     defer f.deinit();
