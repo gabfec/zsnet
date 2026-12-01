@@ -59,6 +59,7 @@ pub fn referenceAll() void {
     refAll(@import("data_plane/path.zig"));
     refAll(@import("data_plane/packet.zig"));
     refAll(@import("data_plane/udp.zig"));
+    refAll(@import("data_plane/checksum.zig"));
     refAll(@import("data_plane/scmp.zig"));
     refAll(@import("data_plane/selector.zig"));
     refAll(@import("data_plane/underlay.zig"));
