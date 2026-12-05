@@ -413,7 +413,6 @@ test "dst_core_check_different_isd" {
 }
 
 test "path_segments_lookup and dst_core_check of a topology" {
-    const Topology = @import("../topology.zig").Topology;
     var response = try pbResponse(3, 1);
     defer response.deinit(gpa);
     var s = try server.Server.start(.{ .status = 0, .message = response.items }, 2);
@@ -434,7 +433,6 @@ test "path_segments_lookup and dst_core_check of a topology" {
 // A network with TRCs leaves out the segments that cannot be verified: the segments of the fake control service are
 // not signed.
 test "path_segments_lookup verifies the segments with the TRCs of the network" {
-    const Topology = @import("../topology.zig").Topology;
     const network_trcs = @import("../network_trcs.zig");
     var response = try pbResponse(3, 1);
     defer response.deinit(gpa);
@@ -453,5 +451,224 @@ test "path_segments_lookup verifies the segments with the TRCs of the network" {
     const segments = try control_service.pathSegmentsLookup(&net, ia("1-ff00:0:111"), ia("1-ff00:0:110"));
     defer path_segment.freeSegments(segments);
     try testing.expectEqual(@as(usize, 0), segments.len);
+    server.freeCaptured(try s.finish());
+}
+
+// ---- the requests of a network to the mock control service (csnet 84654d0)
+
+const Network = @import("../network.zig").Network;
+const Topology = @import("../topology.zig").Topology;
+const control_plane = @import("../control_plane.zig");
+const SocketAddr = @import("../../addr.zig").SocketAddr;
+const testing_pki = @import("../pki/cert_chain.zig").testing_pki;
+const CertChain = @import("../pki/cert_chain.zig").CertChain;
+
+const GRPC_UNKNOWN = 2;
+const GRPC_UNAVAILABLE = 14;
+
+/// A network whose topology has the control service at an address.
+const TestNetwork = struct {
+    topology: *Topology,
+    network: Network,
+
+    fn create(src: Ia, cs_addr: SocketAddr) !TestNetwork {
+        const topo = try Topology.fromJson(
+            \\{"isd_as": "1-ff00:0:111", "control_service": {"cs": {"addr": "127.0.0.1:1"}}, "border_routers": {}}
+        );
+        topo.ia = src;
+        topo.cs_addr = cs_addr;
+        return .{ .topology = topo, .network = Network.init(topo) };
+    }
+
+    fn deinit(self: *TestNetwork) void {
+        self.network.deinit();
+        self.topology.release();
+    }
+};
+
+fn segmentsRequest(src: Ia, dst: Ia) !Buf {
+    var out: Buf = .empty;
+    try (proto.SegmentsRequest{ .src_isd_as = src.raw(), .dst_isd_as = dst.raw() }).encode(&out);
+    return out;
+}
+
+// A fetch of the segments fails with the expected error at its first request to the control service
+fn expectFetchFails(addr: SocketAddr, expected: Error) !void {
+    var t = try TestNetwork.create(ia("1-ff00:0:111"), addr);
+    defer t.deinit();
+    try testing.expectError(expected, control_plane.fetchSegments(&t.network, ia("1-ff00:0:111"), ia("1-ff00:0:112")));
+}
+
+test "fetch_segments: requests_control_service_not_reachable" {
+    try expectFetchFails(try server.closedPort(), error.ControlServiceConnectFail);
+}
+
+test "fetch_segments: requests_control_service_closes_connection" {
+    var s = try server.Server.start(.{ .mode = .close_at_once }, 1);
+    try expectFetchFails(s.addr, error.ControlServiceRequestFail);
+    server.freeCaptured(try s.finish());
+}
+
+test "fetch_segments: requests_control_service_sends_garbage" {
+    var s = try server.Server.start(.{ .mode = .garbage }, 1);
+    try expectFetchFails(s.addr, error.ControlServiceRequestFail);
+    server.freeCaptured(try s.finish());
+}
+
+// A non-core AS asks whether the destination in another ISD is a core AS, and then for the up, core and down segments
+test "fetch_segments_to_other_isd" {
+    const src = ia("1-ff00:0:111");
+    const dst = ia("2-ff00:0:211");
+    var requests: [4]Buf = .{
+        try segmentsRequest(src.toWildcard(), dst),
+        try segmentsRequest(src, src.toWildcard()),
+        try segmentsRequest(src.toWildcard(), dst.toWildcard()),
+        try segmentsRequest(dst.toWildcard(), dst),
+    };
+    defer for (&requests) |*r| r.deinit(gpa);
+    var s = try server.Server.startEach(&.{
+        // The destination is not a core AS
+        .{ .expect_path = proto.SEGMENTS_PATH, .expect_request = requests[0].items, .status = GRPC_UNKNOWN },
+        .{ .expect_path = proto.SEGMENTS_PATH, .expect_request = requests[1].items },
+        .{ .expect_path = proto.SEGMENTS_PATH, .expect_request = requests[2].items },
+        .{ .expect_path = proto.SEGMENTS_PATH, .expect_request = requests[3].items },
+    });
+    var t = try TestNetwork.create(src, s.addr);
+    defer t.deinit();
+
+    var segments = try control_plane.fetchSegments(&t.network, src, dst);
+    defer segments.deinit();
+    server.freeCaptured(try s.finish());
+    try testing.expectEqual(@as(usize, 0), segments.ups.len + segments.cores.len + segments.downs.len);
+}
+
+// A non-core AS learns from a compressed answer that the destination in its ISD is a core AS, and then asks for the up
+// and core segments
+test "fetch_segments_to_core_as" {
+    const src = ia("1-ff00:0:111");
+    const dst = ia("1-ff00:0:120");
+    const wildcard = src.toWildcard();
+    var entry: Buf = .empty;
+    defer entry.deinit(gpa);
+    try pb.putVarintField(&entry, 1, proto.SEGMENT_TYPE_CORE);
+    try pb.putBytesField(&entry, 2, "");
+    var message: Buf = .empty;
+    defer message.deinit(gpa);
+    try pb.putBytesField(&message, 1, entry.items);
+
+    var requests: [3]Buf = .{
+        try segmentsRequest(wildcard, dst),
+        try segmentsRequest(src, wildcard),
+        try segmentsRequest(wildcard, dst),
+    };
+    defer for (&requests) |*r| r.deinit(gpa);
+    var s = try server.Server.startEach(&.{
+        .{ .expect_path = proto.SEGMENTS_PATH, .expect_request = requests[0].items, .message = message.items, .gzip = true },
+        .{ .expect_path = proto.SEGMENTS_PATH, .expect_request = requests[1].items },
+        .{ .expect_path = proto.SEGMENTS_PATH, .expect_request = requests[2].items },
+    });
+    var t = try TestNetwork.create(src, s.addr);
+    defer t.deinit();
+
+    var segments = try control_plane.fetchSegments(&t.network, src, dst);
+    defer segments.deinit();
+    const captured = try s.finish();
+    defer server.freeCaptured(captured);
+    try testing.expectEqual(@as(usize, 3), captured.len);
+    try testing.expectEqual(@as(usize, 0), segments.ups.len + segments.cores.len + segments.downs.len);
+}
+
+test "fetch_segments_error" {
+    var s = try server.Server.startEach(&.{
+        .{ .expect_path = proto.SEGMENTS_PATH, .status = GRPC_UNKNOWN },
+        .{ .expect_path = proto.SEGMENTS_PATH, .status = GRPC_UNAVAILABLE },
+    });
+    var t = try TestNetwork.create(ia("1-ff00:0:111"), s.addr);
+    defer t.deinit();
+    try testing.expectError(error.ControlServiceError, control_plane.fetchSegments(&t.network, ia("1-ff00:0:111"), ia("2-ff00:0:211")));
+    server.freeCaptured(try s.finish());
+}
+
+// The control service is gone after the core check
+test "fetch_segments_control_service_gone" {
+    var s = try server.Server.startEach(&.{.{ .expect_path = proto.SEGMENTS_PATH, .status = GRPC_UNKNOWN }});
+    var t = try TestNetwork.create(ia("1-ff00:0:111"), s.addr);
+    defer t.deinit();
+    const result = control_plane.fetchSegments(&t.network, ia("1-ff00:0:111"), ia("2-ff00:0:211"));
+    server.freeCaptured(try s.finish());
+    try testing.expectError(error.ControlServiceConnectFail, result);
+}
+
+// The answer to a segment lookup is not a SegmentsResponse
+test "fetch_segments_invalid_answer" {
+    var s = try server.Server.startEach(&.{
+        .{ .expect_path = proto.SEGMENTS_PATH, .status = GRPC_UNKNOWN },
+        .{ .expect_path = proto.SEGMENTS_PATH, .message = &.{ 0xff, 0xff, 0xff } },
+    });
+    var t = try TestNetwork.create(ia("1-ff00:0:111"), s.addr);
+    defer t.deinit();
+    try testing.expectError(error.ControlServiceResponseInvalid, control_plane.fetchSegments(&t.network, ia("1-ff00:0:111"), ia("2-ff00:0:211")));
+    server.freeCaptured(try s.finish());
+}
+
+// Answers the request for the chain of 1-ff00:0:133
+test "fetch_chain" {
+    const as_cert = testing_pki.load("ISD1-ASff00_0_133.as.crt");
+    defer gpa.free(as_cert);
+    const ca_cert = testing_pki.load("ISD1-ASff00_0_133.ca.crt");
+    defer gpa.free(ca_cert);
+    var pb_chain: Buf = .empty;
+    defer pb_chain.deinit(gpa);
+    try pb.putBytesField(&pb_chain, 1, as_cert);
+    try pb.putBytesField(&pb_chain, 2, ca_cert);
+    var message: Buf = .empty;
+    defer message.deinit(gpa);
+    try pb.putBytesField(&message, 1, pb_chain.items);
+    var expected = try CertChain.parse(as_cert, ca_cert);
+    defer expected.deinit();
+
+    var s = try server.Server.startEach(&.{
+        .{ .expect_path = proto.CHAINS_PATH, .message = message.items },
+        .{ .expect_path = proto.CHAINS_PATH, .message = message.items },
+    });
+    var t = try TestNetwork.create(ia("1-ff00:0:111"), s.addr);
+    defer t.deinit();
+    try t.network.loadTrcs("trcs");
+
+    var chain = try control_plane.fetchChain(&t.network, expected.ia, expected.as.subject_key_id, testing_pki.VALID_TIME);
+    try testing.expectEqual(expected.ia, chain.ia);
+    chain.deinit();
+    // Another subject key ID
+    try testing.expectError(error.CertChainUnverified, control_plane.fetchChain(&t.network, expected.ia, &.{ 1, 2, 3 }, testing_pki.VALID_TIME));
+    server.freeCaptured(try s.finish());
+}
+
+test "fetch_trc" {
+    var request: Buf = .empty;
+    defer request.deinit(gpa);
+    try proto.encodeTrcRequest(&request, 1, 1, 1);
+    const trc = testing_pki.load("ISD1-B1-S1.trc");
+    defer gpa.free(trc);
+    var message: Buf = .empty;
+    defer message.deinit(gpa);
+    try pb.putBytesField(&message, 1, trc);
+
+    var s = try server.Server.startEach(&.{
+        .{ .expect_path = proto.TRC_PATH, .expect_request = request.items, .message = message.items },
+        // The control service does not have the TRC, and answers with an empty one
+        .{ .expect_path = proto.TRC_PATH },
+        // The control service does not implement the request
+        .{ .expect_path = "/proto.control_plane.v1.TrustMaterialService/Other" },
+    });
+    var t = try TestNetwork.create(ia("1-ff00:0:111"), s.addr);
+    defer t.deinit();
+
+    var fetched = try control_plane.fetchTrc(&t.network, 1, 1, 1);
+    try testing.expectEqual(@as(u16, 1), fetched.isd);
+    try testing.expectEqual(@as(u64, 1), fetched.base);
+    try testing.expectEqual(@as(u64, 1), fetched.serial);
+    fetched.deinit();
+    try testing.expectError(error.TrcInvalid, control_plane.fetchTrc(&t.network, 1, 1, 2));
+    try testing.expectError(error.ControlServiceError, control_plane.fetchTrc(&t.network, 1, 1, 3));
     server.freeCaptured(try s.finish());
 }

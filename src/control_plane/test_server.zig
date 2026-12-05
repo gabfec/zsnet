@@ -64,7 +64,16 @@ pub const Reply = struct {
     /// Send the HEADERS in two frames (the second one is a CONTINUATION) and the message in several DATA frames with
     /// padding.
     fragmented: bool = false,
+    /// The path that the request must have, else the answer is the status UNIMPLEMENTED without a message.
+    expect_path: ?[]const u8 = null,
+    /// The message that the request must have, else the answer is the status INVALID_ARGUMENT without a message.
+    expect_request: ?[]const u8 = null,
+    /// Compress the message with gzip (a stored DEFLATE block) and set the compression flag.
+    gzip: bool = false,
 };
+
+const GRPC_INVALID_ARGUMENT = 3;
+const GRPC_UNIMPLEMENTED = 12;
 
 pub const Captured = struct {
     path: []u8,
@@ -79,6 +88,15 @@ pub const Server = struct {
 
     /// Starts a server that handles `connections` connections one after the other.
     pub fn start(reply: Reply, connections: usize) !Server {
+        return startWith(&.{reply}, connections);
+    }
+
+    /// Starts a server that answers one connection with each reply, in order (csnet's mock control service).
+    pub fn startEach(replies: []const Reply) !Server {
+        return startWith(replies, replies.len);
+    }
+
+    fn startWith(replies: []const Reply, connections: usize) !Server {
         const listener = try listenOnLoopback();
         var fds: [2]c_int = undefined;
         if (pipe(&fds) != 0) return error.TestUnexpectedResult;
@@ -86,7 +104,7 @@ pub const Server = struct {
         if (pid < 0) return error.TestUnexpectedResult;
         if (pid == 0) {
             _ = sys.closeFd(fds[0]);
-            serve(listener.fd, reply, connections, fds[1]);
+            serve(listener.fd, replies, connections, fds[1]);
         }
         _ = sys.closeFd(listener.fd);
         _ = sys.closeFd(fds[1]);
@@ -193,11 +211,14 @@ fn recvExact(fd: c_int, buf: []u8) void {
     }
 }
 
-fn serve(listener: c_int, reply: Reply, connections: usize, report_fd: c_int) noreturn {
-    for (0..connections) |_| {
+fn serve(listener: c_int, replies: []const Reply, connections: usize, report_fd: c_int) noreturn {
+    for (0..connections) |i| {
+        const reply = replies[if (replies.len == 1) 0 else i];
         waitFor(listener, sys.POLLIN);
         const fd = accept(listener, null, null);
         if (fd < 0) die(3);
+        // Nothing listens any more after the last connection, so that a further one fails at once
+        if (i + 1 == connections) _ = sys.closeFd(listener);
         switch (reply.mode) {
             .close_at_once => {},
             .garbage => sendAll(fd, "this is not http/2, it is some plain text of a server"),
@@ -299,7 +320,20 @@ fn handle(fd: c_int, reply: Reply, report_fd: c_int) void {
     if (!seen_headers or request.items.len < 5) die(10);
     report(report_fd, path.items, request.items[5..]);
 
-    respond(fd, reply);
+    // The answer to a request that is not the expected one
+    var answer = reply;
+    const path_ok = if (reply.expect_path) |expected| std.mem.eql(u8, expected, path.items) else true;
+    const request_ok = if (reply.expect_request) |expected| std.mem.eql(u8, expected, request.items[5..]) else true;
+    if (!path_ok) {
+        answer = .{ .status = GRPC_UNIMPLEMENTED };
+    } else if (!request_ok) {
+        answer = .{ .status = GRPC_INVALID_ARGUMENT };
+    }
+    if (answer.gzip) {
+        answer.message = gzipStored(answer.message);
+        answer.compressed = true;
+    }
+    respond(fd, answer);
     // The client closes the connection when it has the response. Read what it sends meanwhile (the acknowledgements):
     // closing a socket with unread data resets the connection, and the client could lose the end of the response.
     var buf: [256]u8 = undefined;
@@ -321,6 +355,20 @@ fn handleHttp(fd: c_int, reply: Reply, report_fd: c_int) void {
     }
     report(report_fd, request.items, "");
     sendAll(fd, reply.raw);
+}
+
+// A gzip file with one stored DEFLATE block (RFC 1951, 1952)
+fn gzipStored(message: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(gpa, &.{ 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3 }) catch die(6);
+    const len: u16 = @intCast(message.len);
+    out.appendSlice(gpa, &.{ 1, @truncate(len), @truncate(len >> 8), @truncate(~len), @truncate(~len >> 8) }) catch die(6);
+    out.appendSlice(gpa, message) catch die(6);
+    var trailer: [8]u8 = undefined;
+    std.mem.writeInt(u32, trailer[0..4], std.hash.Crc32.hash(message), .little);
+    std.mem.writeInt(u32, trailer[4..8], @intCast(message.len), .little);
+    out.appendSlice(gpa, &trailer) catch die(6);
+    return out.items;
 }
 
 fn respond(fd: c_int, reply: Reply) void {
