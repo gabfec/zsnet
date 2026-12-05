@@ -14,7 +14,8 @@
 
 //! The local topology: how to reach the SCION infrastructure of the local AS (csnet: lib/control_plane/topology.c).
 //! The function that creates a topology chooses the API of the control plane that its networks use: `fromFile` the
-//! control service (`control_service/topology_file.zig`).
+//! control service (`control_service/topology_file.zig`), `fromEndhostApi` the endhost API
+//! (`endhost/topology_api.zig`).
 
 const std = @import("std");
 const sys = @import("../sys.zig");
@@ -25,6 +26,8 @@ const SocketAddr = @import("../addr.zig").SocketAddr;
 const IfId = @import("path_metadata.zig").IfId;
 const ControlPlane = @import("control_plane.zig").ControlPlane;
 const topology_file = @import("control_service/topology_file.zig");
+const topology_api = @import("endhost/topology_api.zig");
+const connectrpc = @import("endhost/connectrpc.zig");
 
 const gpa = sys.allocator;
 /// Matches any interface when determining the next underlay hop.
@@ -45,6 +48,8 @@ pub const Topology = struct {
     local_core: bool,
     /// The address of the control service, if it is the API of the control plane.
     cs_addr: SocketAddr,
+    /// The server of the endhost API, if it is the API of the control plane.
+    endhost_api: ?connectrpc.Server = null,
     local_addr_family: AddrFamily,
     /// Allocated with `sys.allocator`.
     border_routers: []BorderRouter,
@@ -62,6 +67,18 @@ pub const Topology = struct {
     /// Parses the JSON of a topology file, see `fromFile`. Returns a topology with one reference.
     pub fn fromJson(text: []const u8) Error!*Topology {
         return topology_file.fromJson(text);
+    }
+
+    /// Creates a topology with the endhost API of the local AS
+    /// (https://docs.scion.org/en/latest/dev/design/endhost-api.html), which tells the topology the routers of the AS,
+    /// and whose networks use it as the API of the control plane. `url` is `http://<host>[:<port>][/<prefix>]`, where
+    /// the host is an IPv4 address, an IPv6 address in brackets or a name, or `unix:<path>` for a Unix socket (not on
+    /// the ESP32). `ia` is the local AS, or null if the endhost API serves only one AS. `error.NotSupported` for an
+    /// https URL, `error.AddrInvalid` for another invalid URL, `error.TopologyInvalid` if the endhost API does not serve
+    /// the AS, or serves several ASes and `ia` is null. The library does not use TLS: reach the endhost API over a
+    /// trusted network or a Unix socket. Returns a topology with one reference.
+    pub fn fromEndhostApi(url: []const u8, ia: ?Ia) Error!*Topology {
+        return topology_api.fromEndhostApi(url, ia);
     }
 
     /// Adds a reference and returns the topology.

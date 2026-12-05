@@ -43,6 +43,19 @@ pub const sockaddr_storage = extern struct {
     data3: [3]u32,
 };
 pub const sockaddr_has_len = true;
+/// lwIP has no Unix sockets (see `has_unix_sockets`).
+pub const sockaddr_un = void;
+/// lwIP's <lwip/netdb.h>
+pub const addrinfo = extern struct {
+    flags: c_int,
+    family: c_int,
+    socktype: c_int,
+    protocol: c_int,
+    addrlen: socklen_t,
+    addr: ?*sockaddr,
+    canonname: ?[*:0]u8,
+    next: ?*addrinfo,
+};
 
 pub const iovec = extern struct {
     base: [*]u8,
@@ -94,6 +107,10 @@ pub const timeval = extern struct {
 
 pub const AF_INET: c_int = 2;
 pub const AF_INET6: c_int = 10;
+pub const AF_UNSPEC: c_int = 0;
+/// lwIP has no Unix sockets: ESP-IDF has a sys/un.h, but its address does not fit the sockaddr_storage of lwIP.
+pub const AF_UNIX: c_int = 0;
+pub const has_unix_sockets = false;
 pub const SOCK_DGRAM: c_int = 2;
 pub const SOCK_RAW: c_int = 3;
 pub const SOCK_STREAM: c_int = 1;
@@ -104,6 +121,8 @@ pub const SO_NOSIGPIPE: c_int = 0;
 pub const MSG_NOSIGNAL: c_int = 0;
 pub const SOL_SOCKET: c_int = 0xfff;
 pub const SO_ERROR: c_int = 0x1007;
+pub const SO_RCVTIMEO: c_int = 0x1006;
+pub const SO_SNDTIMEO: c_int = 0x1005;
 pub const IPPROTO_IP: c_int = 0;
 pub const IPPROTO_IPV6: c_int = 41;
 pub const IPPROTO_UDP: c_int = 17;
@@ -300,7 +319,39 @@ pub fn putStderr(s: []const u8) void {
     _ = write(2, s.ptr, s.len);
 }
 
-/// No DNS on the ESP32 (the bootstrapper is not built there).
+extern fn lwip_getaddrinfo(host: [*:0]const u8, service: [*:0]const u8, hints: *const addrinfo, result: *?*addrinfo) c_int;
+extern fn lwip_freeaddrinfo(result: *addrinfo) void;
+
+/// `getaddrinfo` of lwIP (its DNS client), see `posix.zig`.
+pub fn getaddrinfoRaw(host: [*:0]const u8, service: [*:0]const u8, family: c_int, socktype: c_int, numeric_host: bool, result: *?*addrinfo) c_int {
+    const AI_NUMERICHOST = 0x04;
+    const AI_NUMERICSERV = 0x08;
+    const hints: addrinfo = .{
+        .flags = AI_NUMERICSERV | (if (numeric_host) @as(c_int, AI_NUMERICHOST) else 0),
+        .family = family,
+        .socktype = socktype,
+        .protocol = 0,
+        .addrlen = 0,
+        .addr = null,
+        .canonname = null,
+        .next = null,
+    };
+    result.* = null;
+    return lwip_getaddrinfo(host, service, &hints, result);
+}
+pub fn freeaddrinfoRaw(result: *addrinfo) void {
+    lwip_freeaddrinfo(result);
+}
+/// What an error of `getaddrinfo` means, see `posix.zig` (EAI_NONAME 200, EAI_FAIL 202 and EAI_MEMORY 203 of lwIP).
+pub fn lookupStatus(code: c_int) enum { unknown_name, out_of_memory, failed } {
+    return switch (code) {
+        200, 202 => .unknown_name,
+        203 => .out_of_memory,
+        else => .failed,
+    };
+}
+
+/// No resolver for DNS records on the ESP32 (the bootstrapper is not built there); `getaddrinfoRaw` looks up hosts.
 pub const has_dns = false;
 
 // The directories of the VFS (dirent.h of newlib in the ESP-IDF: ino_t is an unsigned short).

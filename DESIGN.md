@@ -279,11 +279,18 @@ src/control_plane/control_plane.zig     ControlPlane: the requests of a network 
 src/control_plane/control_service/      the control service: control_service.zig (gRPC requests, split of the
                                         segment lookup, core check), topology_file.zig (topology.json)
 src/control_plane/segment.zig           the segments of a response: conversion and verification against the TRCs
+src/control_plane/endhost/              the endhost API: connectrpc.zig (unary ConnectRPC over HTTP/1.1 on a blocking
+                                        socket with timeouts, URLs, host lookup), endhost_api.zig (the requests),
+                                        topology_api.zig (Topology.fromEndhostApi), proto.zig (its messages),
+                                        mock_server.zig (the mock endhost API of the tests, forked)
+src/sys.zig                             lookupHost (getaddrinfo of the C library, lwip_getaddrinfo on the ESP32),
+                                        AF_UNIX/sockaddr_un (has_unix_sockets: not on the ESP32)
 ```
 
-A `Topology` has `control_plane: *const ControlPlane`; only the function that creates it (`Topology.fromFile`) refers
-to the API, so a program contains only the APIs that it uses. The gRPC stack (`grpc`, `http2`, `hpack`, `huffman`,
-`inflate`) stays in `src/control_plane/` (csnet moved its HTTP/2 client into `control_service/`).
+A `Topology` has `control_plane: *const ControlPlane`; only the function that creates it (`Topology.fromFile`,
+`Topology.fromEndhostApi`) refers to the API, so a program contains only the APIs that it uses. The gRPC stack (`grpc`,
+`http2`, `hpack`, `huffman`, `inflate`) stays in `src/control_plane/` (csnet moved its HTTP/2 client into
+`control_service/`).
 
 ## The Zig API
 

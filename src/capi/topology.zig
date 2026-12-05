@@ -14,18 +14,27 @@
 
 //! C API: the topology. Owner: NET.
 //!
-//! Exports (include/scion/scion_topology.h): scion_topology_from_file, scion_topology_get_local_ia, scion_topology_free
+//! Exports (include/scion/scion_topology.h): scion_topology_from_file, scion_topology_from_endhost_api,
+//! scion_topology_get_local_ia, scion_topology_free
 //!
 //! `struct scion_topology *` is a `*Topology` (reference counted: `scion_topology_free` is `release`).
 
 const std = @import("std");
 const err = @import("../error.zig");
 const Topology = @import("../control_plane/topology.zig").Topology;
+const Ia = @import("../ia.zig").Ia;
 
 /// Initializes a topology from a file.
 pub export fn scion_topology_from_file(topology: **Topology, path: ?[*:0]const u8) callconv(.c) c_int {
     const p = path orelse return err.code(error.FileNotFound);
     topology.* = Topology.fromFile(std.mem.span(p)) catch |e| return err.code(e);
+    return 0;
+}
+
+/// Initializes a topology with the endhost API of the local AS at a URL, for the local AS `ia` (0 if the endhost API
+/// serves only one AS).
+pub export fn scion_topology_from_endhost_api(topology: **Topology, url: [*:0]const u8, ia: u64) callconv(.c) c_int {
+    topology.* = Topology.fromEndhostApi(std.mem.span(url), if (ia == 0) null else Ia.fromRaw(ia)) catch |e| return err.code(e);
     return 0;
 }
 
@@ -56,6 +65,13 @@ test "scion_topology_from_file: errors" {
     try testing.expectEqual(err.code(error.TopologyInvalid), scion_topology_from_file(&topo, "invalid_json.json"));
     try testing.expectEqual(err.code(error.TopologyInvalid), scion_topology_from_file(&topo, "empty.json"));
     try testing.expectEqual(err.code(error.TopologyInvalid), scion_topology_from_file(&topo, "missing_isd_as.json"));
+}
+
+test "scion_topology_from_endhost_api: invalid URLs" {
+    var topo: *Topology = undefined;
+    try testing.expectEqual(err.code(error.NotSupported), scion_topology_from_endhost_api(&topo, "https://10.0.0.1", 0));
+    try testing.expectEqual(err.code(error.AddrInvalid), scion_topology_from_endhost_api(&topo, "ftp://10.0.0.1", 0));
+    try testing.expectEqual(err.code(error.AddrInvalid), scion_topology_from_endhost_api(&topo, "http://", 0x1ff0000000111));
 }
 
 test "scion_topology_free accepts NULL" {

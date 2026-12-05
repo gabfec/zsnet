@@ -24,6 +24,9 @@ pub const sockaddr = c.sockaddr;
 pub const sockaddr_in = c.sockaddr.in;
 pub const sockaddr_in6 = c.sockaddr.in6;
 pub const sockaddr_storage = c.sockaddr.storage;
+/// The address of a Unix socket (`path` is NUL terminated).
+pub const sockaddr_un = c.sockaddr.un;
+pub const addrinfo = c.addrinfo;
 /// Whether the socket addresses start with a length byte (the BSD family).
 pub const sockaddr_has_len = is_darwin;
 pub const iovec = c.iovec;
@@ -41,6 +44,10 @@ pub const time_t = c.time_t;
 
 pub const AF_INET: c_int = c.AF.INET;
 pub const AF_INET6: c_int = c.AF.INET6;
+pub const AF_UNIX: c_int = c.AF.UNIX;
+pub const AF_UNSPEC: c_int = c.AF.UNSPEC;
+/// Unix sockets (`AF_UNIX`, `sockaddr_un`).
+pub const has_unix_sockets = true;
 pub const SOCK_DGRAM: c_int = c.SOCK.DGRAM;
 pub const SOCK_RAW: c_int = c.SOCK.RAW;
 pub const SOCK_STREAM: c_int = c.SOCK.STREAM;
@@ -50,6 +57,8 @@ pub const SO_NOSIGPIPE: c_int = if (is_darwin) 0x1022 else 0;
 pub const MSG_NOSIGNAL: c_int = if (is_linux) c.MSG.NOSIGNAL else 0;
 pub const SOL_SOCKET: c_int = c.SOL.SOCKET;
 pub const SO_ERROR: c_int = c.SO.ERROR;
+pub const SO_RCVTIMEO: c_int = c.SO.RCVTIMEO;
+pub const SO_SNDTIMEO: c_int = c.SO.SNDTIMEO;
 pub const IPPROTO_IP: c_int = c.IPPROTO.IP;
 pub const IPPROTO_IPV6: c_int = c.IPPROTO.IPV6;
 pub const IPPROTO_UDP: c_int = c.IPPROTO.UDP;
@@ -258,6 +267,29 @@ pub fn putStdout(s: [*:0]const u8) void {
 /// Writes to the standard error (unbuffered, like stderr).
 pub fn putStderr(s: []const u8) void {
     _ = write(2, s.ptr, s.len);
+}
+
+/// `getaddrinfo` of the C library, with the flags AI_NUMERICSERV and, if the host is numeric, AI_NUMERICHOST. Returns 0
+/// or the error of `getaddrinfo`, see `lookupStatus`.
+pub fn getaddrinfoRaw(host: [*:0]const u8, service: [*:0]const u8, family: c_int, socktype: c_int, numeric_host: bool, result: *?*addrinfo) c_int {
+    var hints = std.mem.zeroes(addrinfo);
+    hints.family = family;
+    hints.socktype = socktype;
+    hints.flags = .{ .NUMERICSERV = true, .NUMERICHOST = numeric_host };
+    result.* = null;
+    return @intFromEnum(c.getaddrinfo(host, service, &hints, result));
+}
+pub fn freeaddrinfoRaw(result: *addrinfo) void {
+    c.freeaddrinfo(result);
+}
+/// What an error of `getaddrinfo` means: the name has no address or cannot be looked up now, memory, or another error.
+pub fn lookupStatus(code: c_int) enum { unknown_name, out_of_memory, failed } {
+    const e: c.EAI = @enumFromInt(code);
+    return switch (e) {
+        .AGAIN, .FAIL, .NONAME, .NODATA, .ADDRFAMILY => .unknown_name,
+        .MEMORY => .out_of_memory,
+        else => .failed,
+    };
 }
 
 pub const has_dns = true;

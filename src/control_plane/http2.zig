@@ -145,11 +145,12 @@ pub const Connection = struct {
     /// Opens a connection; `error.ControlServiceConnectFail` if that fails or does not succeed before the deadline.
     pub fn connect(addr: SocketAddr, deadline_ms: i64) Error!Connection {
         const raw = sockaddr.toRaw(addr);
-        const family: c_int = switch (addr.ip) {
-            .v4 => sys.AF_INET,
-            .v6 => sys.AF_INET6,
-        };
-        const fd = sys.socketFd(family, sys.SOCK_STREAM, 0);
+        return connectTo(raw.ptr(), raw.len, deadline_ms);
+    }
+
+    /// Opens a stream connection to a socket address of any family (also a Unix socket), see `connect`.
+    pub fn connectTo(addr: *const sys.sockaddr, addr_len: sys.socklen_t, deadline_ms: i64) Error!Connection {
+        const fd = sys.socketFd(addr.family, sys.SOCK_STREAM, 0);
         if (fd < 0) return error.ControlServiceConnectFail;
         errdefer _ = sys.closeFd(fd);
 
@@ -161,7 +162,7 @@ pub const Connection = struct {
         _ = sys.setsockoptFd(fd, sys.IPPROTO_TCP, sys.TCP_NODELAY, &one, @sizeOf(c_int));
         if (sys.setNonblocking(fd, true) != 0) return error.ControlServiceConnectFail;
 
-        if (sys.connectFd(fd, raw.ptr(), raw.len) != 0) {
+        if (sys.connectFd(fd, addr, addr_len) != 0) {
             const e = sys.errno();
             if (e != sys.EINPROGRESS and e != sys.EINTR) return error.ControlServiceConnectFail;
             // Wait until the connection is established or has failed

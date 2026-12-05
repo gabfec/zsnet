@@ -87,7 +87,8 @@ pub const SocketAddr = addr.SocketAddr;
 /// `.inet` or `.inet6`.
 pub const AddrFamily = addr.AddrFamily;
 
-/// The topology of the local AS (`topology.json`), reference counted: `Topology.fromFile`, then `release`.
+/// The topology of the local AS, reference counted: `Topology.fromFile` (a `topology.json`, with the control service)
+/// or `Topology.fromEndhostApi` (the endhost API at a URL), then `release`.
 pub const Topology = @import("control_plane/topology.zig").Topology;
 /// The local SCION network of a topology: `Network.init(topology)`, then `deinit`.
 pub const Network = @import("control_plane/network.zig").Network;
@@ -127,7 +128,7 @@ pub const FetchOptions = struct {
     debug: bool = false,
 };
 
-/// Fetches the paths from the local AS to `dst` from the control service of the network (`scion_path_collection_fetch`).
+/// Fetches the paths from the local AS to `dst` from the control plane of the network (`scion_path_collection_fetch`).
 /// The caller owns the collection (`deinit`).
 pub fn fetchPaths(network: *const Network, dst: Ia, options: FetchOptions) Error!PathCollection {
     return path_fetch.fetch(network, dst, if (options.debug) path_fetch.FETCH_OPT_DEBUG else 0);

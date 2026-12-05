@@ -1,0 +1,199 @@
+// Copyright 2026 ETH Zurich
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A mock endhost API for the tests (host only, csnet: tests/unit/control_plane/endhost/mock_server.c): a server in a
+//! forked child process that answers one connection with each reply, in order, on the loopback or on a Unix socket.
+
+const std = @import("std");
+const sys = @import("../../sys.zig");
+const SocketAddr = @import("../../addr.zig").SocketAddr;
+const sockaddr = @import("../../util/sockaddr.zig");
+const pb = @import("../protobuf.zig");
+const Ia = @import("../../ia.zig").Ia;
+
+const allocator = std.testing.allocator;
+
+extern "c" fn fork() c_int;
+extern "c" fn listen(fd: c_int, backlog: c_int) c_int;
+extern "c" fn accept(fd: c_int, addr: ?*anyopaque, len: ?*anyopaque) c_int;
+extern "c" fn waitpid(pid: c_int, status: ?*c_int, options: c_int) c_int;
+extern "c" fn _exit(code: c_int) noreturn;
+extern "c" fn unlink(path: [*:0]const u8) c_int;
+extern "c" fn getpid() c_int;
+
+/// The answer of the mock server to one connection.
+pub const Reply = struct {
+    /// The path of the request, the server answers 400 to another one.
+    path: []const u8,
+    /// The HTTP response, null to close the connection without an answer.
+    response: ?[]const u8 = null,
+};
+
+pub const MockServer = struct {
+    pid: c_int,
+    url_buf: [128]u8 = undefined,
+    url_len: usize = 0,
+    /// The path of the Unix socket, empty for TCP.
+    unix_path: [64:0]u8 = @splat(0),
+
+    pub fn url(self: *const MockServer) []const u8 {
+        return self.url_buf[0..self.url_len];
+    }
+
+    /// Starts a mock server on a free port of the loopback interface, or on a Unix socket.
+    pub fn start(replies: []const Reply, unix_socket: bool) !MockServer {
+        var server: MockServer = .{ .pid = 0 };
+        var listen_fd: c_int = undefined;
+        if (unix_socket) {
+            const path = try std.fmt.bufPrint(&server.unix_path, "/tmp/zsnet-mock-{d}.sock", .{getpid()});
+            _ = unlink(&server.unix_path);
+            var addr: sys.sockaddr_un = .{ .family = @intCast(sys.AF_UNIX), .path = @splat(0) };
+            @memcpy(addr.path[0..path.len], path);
+            listen_fd = sys.socketFd(sys.AF_UNIX, sys.SOCK_STREAM, 0);
+            if (listen_fd < 0) return error.TestUnexpectedResult;
+            if (sys.bindFd(listen_fd, @ptrCast(&addr), @sizeOf(sys.sockaddr_un)) != 0) return error.TestUnexpectedResult;
+            server.url_len = (try std.fmt.bufPrint(&server.url_buf, "unix:{s}", .{path})).len;
+        } else {
+            listen_fd = sys.socketFd(sys.AF_INET, sys.SOCK_STREAM, 0);
+            if (listen_fd < 0) return error.TestUnexpectedResult;
+            const loopback = sockaddr.toRaw(.{ .ip = .{ .v4 = .{ 127, 0, 0, 1 } }, .port = 0 });
+            if (sys.bindFd(listen_fd, loopback.ptr(), loopback.len) != 0) return error.TestUnexpectedResult;
+            var bound: sys.sockaddr_storage = undefined;
+            var len: sys.socklen_t = @sizeOf(sys.sockaddr_storage);
+            if (sys.getsocknameFd(listen_fd, @ptrCast(&bound), &len) != 0) return error.TestUnexpectedResult;
+            const addr = try sockaddr.fromRaw(@ptrCast(&bound), len);
+            server.url_len = (try std.fmt.bufPrint(&server.url_buf, "http://127.0.0.1:{d}/api", .{addr.port})).len;
+        }
+        if (listen(listen_fd, @intCast(replies.len)) != 0) return error.TestUnexpectedResult;
+
+        server.pid = fork();
+        if (server.pid < 0) return error.TestUnexpectedResult;
+        if (server.pid == 0) serve(listen_fd, replies);
+        _ = sys.closeFd(listen_fd);
+        return server;
+    }
+
+    /// Waits until the mock server has answered all the connections.
+    pub fn stop(self: *MockServer) !void {
+        var status: c_int = 0;
+        if (waitpid(self.pid, &status, 0) != self.pid) return error.TestUnexpectedResult;
+        if (self.unix_path[0] != 0) _ = unlink(&self.unix_path);
+    }
+};
+
+// The child process
+fn serve(listen_fd: c_int, replies: []const Reply) noreturn {
+    const bad_request = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+    for (replies) |reply| {
+        if (!waitFor(listen_fd, 10_000)) _exit(1);
+        const fd = accept(listen_fd, null, null);
+        if (fd < 0) _exit(1);
+        if (!readRequest(fd, reply)) {
+            sendAll(fd, bad_request);
+        } else if (reply.response) |response| {
+            sendAll(fd, response);
+        }
+        _ = sys.closeFd(fd);
+    }
+    _exit(0);
+}
+
+fn waitFor(fd: c_int, timeout_ms: c_int) bool {
+    var pfd = [1]sys.pollfd{.{ .fd = fd, .events = sys.POLLIN, .revents = 0 }};
+    return sys.pollFds(&pfd, 1, timeout_ms) > 0;
+}
+
+fn sendAll(fd: c_int, data: []const u8) void {
+    var rest = data;
+    while (rest.len > 0) {
+        const n = sys.sendFd(fd, rest.ptr, rest.len, sys.MSG_NOSIGNAL);
+        if (n <= 0) return;
+        rest = rest[@intCast(n)..];
+    }
+}
+
+// Reads a request, its header and as many bytes of body as the header announces, and returns whether it has the path
+// of the reply
+fn readRequest(fd: c_int, reply: Reply) bool {
+    var request: [65536]u8 = undefined;
+    var len: usize = 0;
+    var body: ?usize = null;
+    var body_len: usize = 0;
+    while (len < request.len) {
+        if (!waitFor(fd, 10_000)) return false;
+        const n = sys.recvFd(fd, request[len..].ptr, request.len - len, 0);
+        if (n <= 0) return false;
+        len += @intCast(n);
+        if (body == null) {
+            if (std.mem.indexOf(u8, request[0..len], "\r\n\r\n")) |end| {
+                body = end + 4;
+                if (std.mem.indexOf(u8, request[0..end], "Content-Length: ")) |cl| {
+                    const digits = request[cl + "Content-Length: ".len .. end];
+                    const digits_end = std.mem.indexOfNone(u8, digits, "0123456789") orelse digits.len;
+                    body_len = std.fmt.parseInt(usize, digits[0..digits_end], 10) catch 0;
+                }
+            }
+        }
+        if (body) |b| if (len - b >= body_len) break;
+    }
+
+    var line_buf: [256]u8 = undefined;
+    const request_line = std.fmt.bufPrint(&line_buf, "POST {s} HTTP/1.1\r\n", .{reply.path}) catch return false;
+    return std.mem.startsWith(u8, request[0..len], request_line);
+}
+
+/// An HTTP response with the status 200 and a body, which the caller frees.
+pub fn okResponse(body: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
+}
+
+/// The HTTP response of ListUnderlays with the routers of 1-ff00:0:111, and of 1-ff00:0:112 if it is a local AS too,
+/// which the caller frees.
+pub fn underlaysResponse(two_local_ases: bool) ![]u8 {
+    const ia_111 = try Ia.parse("1-ff00:0:111");
+    const ia_112 = try Ia.parse("1-ff00:0:112");
+    const gpa = sys.allocator;
+
+    var router: std.ArrayList(u8) = .empty;
+    defer router.deinit(gpa);
+    try pb.putVarintField(&router, 1, ia_111.raw());
+    try pb.putBytesField(&router, 2, "192.0.2.1:30042");
+    try pb.putBytesField(&router, 3, &.{ 1, 2 });
+    var other_router: std.ArrayList(u8) = .empty;
+    defer other_router.deinit(gpa);
+    try pb.putVarintField(&other_router, 1, ia_112.raw());
+    try pb.putBytesField(&other_router, 2, "[2001:db8::1]:30042");
+    try pb.putBytesField(&other_router, 3, &.{3});
+
+    var local_as: std.ArrayList(u8) = .empty;
+    defer local_as.deinit(gpa);
+    try pb.putVarintField(&local_as, 1, ia_111.raw());
+    try pb.putVarintField(&local_as, 2, 1472);
+    var other_local_as: std.ArrayList(u8) = .empty;
+    defer other_local_as.deinit(gpa);
+    try pb.putVarintField(&other_local_as, 1, ia_112.raw());
+    try pb.putVarintField(&other_local_as, 2, 1472);
+
+    var udp: std.ArrayList(u8) = .empty;
+    defer udp.deinit(gpa);
+    try pb.putBytesField(&udp, 1, router.items);
+    try pb.putBytesField(&udp, 1, other_router.items);
+    try pb.putBytesField(&udp, 2, local_as.items);
+    if (two_local_ases) try pb.putBytesField(&udp, 2, other_local_as.items);
+
+    var response: std.ArrayList(u8) = .empty;
+    defer response.deinit(gpa);
+    try pb.putBytesField(&response, 1, udp.items);
+    return okResponse(response.items);
+}

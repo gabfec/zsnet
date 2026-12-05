@@ -31,6 +31,8 @@ pub const sockaddr = backend.sockaddr;
 pub const sockaddr_in = backend.sockaddr_in;
 pub const sockaddr_in6 = backend.sockaddr_in6;
 pub const sockaddr_storage = backend.sockaddr_storage;
+/// The address of a Unix socket, `void` where there are none (`has_unix_sockets`).
+pub const sockaddr_un = backend.sockaddr_un;
 /// Whether `sockaddr` and friends start with a `len: u8` field (macOS, ESP-IDF): set it when you build one.
 pub const sockaddr_has_len = backend.sockaddr_has_len;
 pub const iovec = backend.iovec;
@@ -47,6 +49,11 @@ pub const timeval = backend.timeval;
 // Constants (the flags that a platform does not have are 0)
 pub const AF_INET = backend.AF_INET;
 pub const AF_INET6 = backend.AF_INET6;
+pub const AF_UNSPEC = backend.AF_UNSPEC;
+/// 0 where there are no Unix sockets.
+pub const AF_UNIX = backend.AF_UNIX;
+/// Whether the platform has Unix sockets (not lwIP).
+pub const has_unix_sockets = backend.has_unix_sockets;
 pub const SOCK_DGRAM = backend.SOCK_DGRAM;
 pub const SOCK_RAW = backend.SOCK_RAW;
 pub const SOCK_STREAM = backend.SOCK_STREAM;
@@ -57,6 +64,9 @@ pub const SO_NOSIGPIPE = backend.SO_NOSIGPIPE;
 pub const MSG_NOSIGNAL = backend.MSG_NOSIGNAL;
 pub const SOL_SOCKET = backend.SOL_SOCKET;
 pub const SO_ERROR = backend.SO_ERROR;
+/// Take a `timeval`.
+pub const SO_RCVTIMEO = backend.SO_RCVTIMEO;
+pub const SO_SNDTIMEO = backend.SO_SNDTIMEO;
 pub const IPPROTO_IP = backend.IPPROTO_IP;
 pub const IPPROTO_IPV6 = backend.IPPROTO_IPV6;
 pub const IPPROTO_UDP = backend.IPPROTO_UDP;
@@ -302,6 +312,57 @@ pub fn eprint(comptime fmt: []const u8, args: anytype) void {
     var buf: [1024]u8 = undefined;
     const s = std.fmt.bufPrint(&buf, fmt, args) catch &buf;
     backend.putStderr(s);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The addresses of a host (`getaddrinfo` of the C library, of lwIP on the ESP32)
+
+/// An address of a host.
+pub const HostAddr = struct {
+    storage: sockaddr_storage,
+    len: socklen_t,
+
+    pub fn family(self: *const HostAddr) c_int {
+        return @as(*const sockaddr, @ptrCast(&self.storage)).family;
+    }
+
+    pub fn ptr(self: *const HostAddr) *const sockaddr {
+        return @ptrCast(&self.storage);
+    }
+};
+
+/// Why a lookup failed: the name has no address or cannot be looked up now (`unknown_name`), or another error of
+/// `getaddrinfo` (`failed`).
+pub const LookupFailure = enum { unknown_name, failed };
+
+/// Looks up the stream socket addresses of a host and a numeric port (`getaddrinfo` with AI_NUMERICSERV, and with
+/// AI_NUMERICHOST if `numeric_host`) of a family (`AF_UNSPEC` for any) and appends those that fit a
+/// `sockaddr_storage` to `out`, in the order of the lookup. Returns null on success, or why it failed.
+pub fn lookupHost(host: [*:0]const u8, port: u16, family: c_int, numeric_host: bool, out: *std.ArrayList(HostAddr)) Error!?LookupFailure {
+    var port_buf: [6]u8 = undefined;
+    const port_text = std.fmt.bufPrint(&port_buf, "{d}", .{port}) catch unreachable;
+    port_buf[port_text.len] = 0;
+    const service = port_buf[0..port_text.len :0];
+    var result: ?*backend.addrinfo = null;
+    const code = backend.getaddrinfoRaw(host, service, family, SOCK_STREAM, numeric_host, &result);
+    if (code != 0) {
+        return switch (backend.lookupStatus(code)) {
+            .unknown_name => .unknown_name,
+            .out_of_memory => error.OutOfMemory,
+            .failed => .failed,
+        };
+    }
+    const first = result orelse return .failed;
+    defer backend.freeaddrinfoRaw(first);
+    var it: ?*backend.addrinfo = first;
+    while (it) |ai| : (it = ai.next) {
+        const addr = ai.addr orelse continue;
+        if (ai.addrlen > @sizeOf(sockaddr_storage)) continue;
+        var host_addr: HostAddr = .{ .storage = std.mem.zeroes(sockaddr_storage), .len = ai.addrlen };
+        @memcpy(@as([*]u8, @ptrCast(&host_addr.storage))[0..ai.addrlen], @as([*]const u8, @ptrCast(addr))[0..ai.addrlen]);
+        try out.append(allocator, host_addr);
+    }
+    return null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

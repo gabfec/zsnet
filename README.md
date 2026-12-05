@@ -58,6 +58,19 @@ ctest --test-dir build -L unit
   build-bench/benchmarks/benchmarks
   ```
 
+## The API of the Control Plane
+
+The function that creates the topology of the local AS chooses the API of the control plane that the library uses:
+
+- `scion_topology_from_file()` (`Topology.fromFile`) uses the control service of the AS, with a topology file of the AS
+  that `scion_bootstrap()` can fetch.
+- `scion_topology_from_endhost_api()` (`Topology.fromEndhostApi`) uses the
+  [SCION endhost API](https://docs.scion.org/en/latest/dev/design/endhost-api.html), which tells the library the
+  routers of the AS, with its URL, `http://<host>[:<port>][/<prefix>]` or `unix:<path>` (not on the ESP32). The library
+  does not use TLS, so the endhost API must be reached over a trusted network or a Unix socket.
+
+Only these functions refer to the code of their API, so a program contains only the APIs that it uses.
+
 ## Differences to csnet
 
 - The PKI supports ECDSA on P-256 and P-384 with SHA-256/384/512 (`std.crypto`); csnet (mbedTLS) also has P-521.
@@ -74,6 +87,10 @@ ctest --test-dir build -L unit
   verified, without it the server is not verified (like csnet's picotls backend).
 - `scion_quic` is part of `libscion.a` (`-Dquic`) instead of a separate library, so it shares the cryptography; the
   CMake target `scion_quic` exists as in csnet.
+- The endhost API (`scion_topology_from_endhost_api`) connects a blocking socket whose sends and receives time out after
+  10 s, and looks up names with `getaddrinfo` of the C library (`lwip_getaddrinfo` on the ESP32), like csnet; a numeric
+  host is parsed by `getaddrinfo` too. Unix sockets (`unix:<path>`) are not available on the ESP32
+  (`error.NotSupported`, as in csnet).
 - The examples are Zig programs on the Zig API (csnet's are C programs on the C API), with the same arguments and
   output (where a message names a function, it is the Zig one); `zig build examples` builds them instead of CMake.
 - The ESP32 firmware (`esp32/main`) is a Zig program on the Zig API as well, compiled with the library for the chip

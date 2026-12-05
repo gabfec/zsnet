@@ -1,0 +1,139 @@
+//! Tests of the ConnectRPC client: the cmocka tests of csnet (tests/unit/control_plane/endhost/test_connectrpc.c),
+//! against the mock endhost API (mock_server.zig).
+
+const std = @import("std");
+const sys = @import("../../sys.zig");
+const Error = @import("../../error.zig").Error;
+const sockaddr = @import("../../util/sockaddr.zig");
+const connectrpc = @import("connectrpc.zig");
+const Server = connectrpc.Server;
+const mock = @import("mock_server.zig");
+
+const testing = std.testing;
+const gpa = sys.allocator;
+
+const PROCEDURE = "/scion.endhost.v1.UnderlayService/ListUnderlays";
+
+fn ipOf(addr: sys.HostAddr) !@import("../../addr.zig").SocketAddr {
+    return sockaddr.fromRaw(addr.ptr(), addr.len);
+}
+
+test "server_init_ipv4_with_prefix" {
+    var server = try Server.init("http://10.0.0.1:8080/endhost/");
+    defer server.deinit();
+    try testing.expectEqual(sys.AF_INET, server.addr.family());
+    const addr = try ipOf(server.addr);
+    try testing.expectEqual(@as(u16, 8080), addr.port);
+    try testing.expect(addr.ip.eql(.{ .v4 = .{ 10, 0, 0, 1 } }));
+    try testing.expectEqualStrings("10.0.0.1:8080", server.host);
+    try testing.expectEqualStrings("/endhost", server.path_prefix);
+}
+
+test "server_init_ipv6_default_port" {
+    var server = try Server.init("http://[::1]");
+    defer server.deinit();
+    try testing.expectEqual(sys.AF_INET6, server.addr.family());
+    try testing.expectEqual(@as(u16, 80), (try ipOf(server.addr)).port);
+    try testing.expectEqualStrings("[::1]", server.host);
+    try testing.expectEqualStrings("", server.path_prefix);
+}
+
+test "server_init_unix_socket" {
+    var server = try Server.init("unix:/run/scion/endhost.sock");
+    defer server.deinit();
+    try testing.expectEqual(sys.AF_UNIX, server.addr.family());
+    const un: *const sys.sockaddr_un = @ptrCast(&server.addr.storage);
+    try testing.expectEqualStrings("/run/scion/endhost.sock", std.mem.sliceTo(&un.path, 0));
+}
+
+test "server_init_invalid_urls" {
+    try testing.expectError(error.NotSupported, Server.init("https://10.0.0.1"));
+    try testing.expectError(error.AddrInvalid, Server.init("ftp://10.0.0.1"));
+    try testing.expectError(error.AddrInvalid, Server.init("http://10.0.0.1:65536"));
+    try testing.expectError(error.AddrInvalid, Server.init("http://[::1"));
+    try testing.expectError(error.AddrInvalid, Server.init("http://"));
+    try testing.expectError(error.AddrInvalid, Server.init("unix:"));
+}
+
+// The routers of the endhost API have addresses with an IP and a port
+test "parse_router_addresses" {
+    const v4 = try connectrpc.parseAddress("192.0.2.1:30042", false, 0);
+    try testing.expectEqual(sys.AF_INET, v4.family());
+    try testing.expectEqual(@as(u16, 30042), (try ipOf(v4)).port);
+    const v6 = try connectrpc.parseAddress("[2001:db8::1]:31000", false, 0);
+    try testing.expectEqual(sys.AF_INET6, v6.family());
+    try testing.expectEqual(@as(u16, 31000), (try ipOf(v6)).port);
+    try testing.expectError(error.AddrInvalid, connectrpc.parseAddress("router:30042", false, 0));
+    try testing.expectError(error.AddrInvalid, connectrpc.parseAddress("192.0.2.1", false, 0));
+}
+
+// Calls the procedure on a mock server that answers with a response, and checks the result
+fn expectCall(response: ?[]const u8, unix_socket: bool, expected: Error![]const u8) !void {
+    const request = [_]u8{ 0x08, 0x01 };
+    const reply: mock.Reply = .{ .path = if (unix_socket) PROCEDURE else "/api" ++ PROCEDURE, .response = response };
+    var server_mock = try mock.MockServer.start(&.{reply}, unix_socket);
+    var server = try Server.init(server_mock.url());
+    const result = server.call(PROCEDURE, &request);
+    server.deinit();
+    try server_mock.stop();
+
+    if (expected) |message| {
+        const got = result catch |e| {
+            std.debug.print("{s}: {t}\n", .{ response orelse "(none)", e });
+            return e;
+        };
+        defer gpa.free(got);
+        try testing.expectEqualStrings(message, got);
+    } else |e| {
+        if (result) |got| {
+            defer gpa.free(got);
+            std.debug.print("{s}: accepted\n", .{response orelse "(none)"});
+            return error.TestUnexpectedResult;
+        } else |got| {
+            testing.expectEqual(e, got) catch |te| {
+                std.debug.print("{s}\n", .{response orelse "(none)"});
+                return te;
+            };
+        }
+    }
+}
+
+test "call_content_length" {
+    try expectCall("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello", false, "hello");
+}
+
+test "call_chunked" {
+    try expectCall("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhel\r\n2;ext=1\r\nlo\r\n0\r\n\r\n", false, "hello");
+}
+
+test "call_until_closed" {
+    try expectCall("HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\n\r\nhello", false, "hello");
+}
+
+test "call_unix_socket" {
+    try expectCall("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", true, "hello");
+}
+
+test "call_error_status" {
+    try expectCall("HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nContent-Length: 23\r\n\r\n" ++
+        "{\"code\":\"unimplemented\"}", false, error.ControlServiceError);
+}
+
+test "call_invalid_responses" {
+    try expectCall("this is not http, it is some plain text of a server", false, error.ControlServiceResponseInvalid);
+    try expectCall("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello", false, error.ControlServiceResponseInvalid);
+    try expectCall("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nhello\r\n0\r\n\r\n", false, error.ControlServiceResponseInvalid);
+}
+
+test "call_closed_without_answer" {
+    try expectCall(null, false, error.ControlServiceRequestFail);
+}
+
+test "call_not_reachable" {
+    // Nothing listens on the port after the listening socket is closed
+    const addr = try @import("../test_server.zig").closedPort();
+    var buf: [64]u8 = undefined;
+    var server = try Server.init(try std.fmt.bufPrint(&buf, "http://127.0.0.1:{d}", .{addr.port}));
+    defer server.deinit();
+    try testing.expectError(error.ControlServiceConnectFail, server.call(PROCEDURE, &.{}));
+}
