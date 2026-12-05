@@ -55,6 +55,20 @@ test "server_init_invalid_urls" {
     try testing.expectError(error.AddrInvalid, Server.init("unix:"));
 }
 
+// A URL without a query, a fragment, user information, spaces or control characters, which the request would contain
+test "server_init_invalid_characters" {
+    const invalid = [_][]const u8{ "http://10.0.0.1/api?x=1", "http://10.0.0.1/api#f", "http://10.0.0.1/a b",
+        "http://10.0.0.1/a\tb", "http://10.0.0.1/a\r\nX-Injected: 1", "http://10.0.0.1/a\x7f", "http://10.0.0.1:80?x=1",
+        "http://10.0.0.1:80#f", "http://user@10.0.0.1:80", "http://csnet.invalid?x=1", "http://csnet.invalid#f",
+        "http://csnet .invalid", "http://csnet.invalid\r\nX-Injected: 1" };
+    for (invalid) |url| {
+        testing.expectError(error.AddrInvalid, Server.init(url)) catch |e| {
+            std.debug.print("{s}\n", .{url});
+            return e;
+        };
+    }
+}
+
 // A name that cannot be looked up is a valid address of a server that cannot be reached, for now
 test "server_init_unknown_name" {
     // The top-level domain invalid has no names, see RFC 2606

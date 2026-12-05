@@ -38,7 +38,8 @@ pub const Server = struct {
     path_prefix: []u8,
 
     /// Sets up a server from a URL of the form `http://<host>[:<port>][/<prefix>]` or `unix:<path>`. The host is an
-    /// IPv4 address, an IPv6 address in brackets, or a name. `error.NotSupported` for an https URL,
+    /// IPv4 address, an IPv6 address in brackets, or a name, and the URL has no user information, query or fragment, and
+    /// no spaces or control characters. `error.NotSupported` for an https URL,
     /// `error.AddrInvalid` for another invalid URL, and `error.ControlServiceConnectFail` if the name has no address or
     /// cannot be looked up.
     pub fn init(url: []const u8) Error!Server {
@@ -55,6 +56,9 @@ pub const Server = struct {
         const authority_and_path = url["http://".len..];
         const slash = std.mem.indexOfScalar(u8, authority_and_path, '/');
         const authority = authority_and_path[0 .. slash orelse authority_and_path.len];
+        if (!isValidUrlPart(authority, true) or (slash != null and !isValidUrlPart(authority_and_path[slash.?..], false))) {
+            return error.AddrInvalid;
+        }
         const addr = try parseAddress(authority, true, HTTP_PORT);
         const host = try gpa.dupe(u8, authority);
         errdefer gpa.free(host);
@@ -146,6 +150,15 @@ fn receiveAll(fd: c_int, out: *std.ArrayList(u8)) Error!void {
         if (received == 0) return;
         out.items.len += @intCast(received);
     }
+}
+
+// Whether a part of an http URL can be sent as it is, in the request line or the Host header: the library does not
+// support a query, a fragment or user information, and the characters of a URL are visible and not spaces
+fn isValidUrlPart(part: []const u8, authority: bool) bool {
+    for (part) |c| {
+        if (c <= ' ' or c == 0x7f or c == '?' or c == '#' or (authority and c == '@')) return false;
+    }
+    return true;
 }
 
 // The error of a failed lookup: a name that cannot be looked up now is not invalid, as it might resolve later
