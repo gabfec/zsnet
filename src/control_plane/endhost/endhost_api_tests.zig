@@ -166,6 +166,40 @@ test "fetch_up_core_and_down_segments" {
     try expectSegments(segments.downs, 0x3333, core_2);
 }
 
+// A malformed segment, which a network without TRCs does not verify, is left out, and the other segments are kept
+test "fetch_malformed_segments" {
+    const src = ia("1-ff00:0:111");
+    const core_1 = ia("1-ff00:0:110");
+    const dst = ia("2-ff00:0:211");
+
+    // The good segment is between two malformed up segments
+    var body: Buf = .empty;
+    defer body.deinit(gpa);
+    // An up segment whose hop field has a MAC longer than the 6 bytes of a MAC
+    try pbSegment(&body, proto.UP_SEGMENTS, 0x2222, core_1, src, &(@as([64]u8, @splat(0))), true, null);
+    // A well-formed up segment
+    try pbSegment(&body, proto.UP_SEGMENTS, 0x1111, core_1, src, &MAC, true, null);
+    // An up segment whose segment information is not a protobuf message
+    try pbSegment(&body, proto.UP_SEGMENTS, 0x3333, core_1, src, &MAC, true, &(@as([32]u8, @splat(0xff))));
+    // A down segment whose AS entry has no hop field
+    try pbSegment(&body, proto.DOWN_SEGMENTS, 0x4444, core_1, dst, &MAC, false, null);
+    const response = try mock.okResponse(body.items);
+    defer testing.allocator.free(response);
+    var request = try segmentsRequest(src, dst);
+    defer request.deinit(gpa);
+    var t = try TestNetwork.create(&.{.{ .path = LIST_SEGMENTS_PATH, .request = request.items, .response = response }});
+    defer t.deinit();
+
+    var segments = try control_plane.fetchSegments(&t.network, src, dst);
+    defer segments.deinit();
+    try t.mock.stop();
+
+    // Only the good segment is left
+    try expectSegments(segments.ups, 0x1111, core_1);
+    try testing.expectEqual(@as(usize, 0), segments.cores.len);
+    try testing.expectEqual(@as(usize, 0), segments.downs.len);
+}
+
 test "fetch_segments_error" {
     const response = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
     var request = try segmentsRequest(ia("1-ff00:0:111"), ia("2-ff00:0:211"));

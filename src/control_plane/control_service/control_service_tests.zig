@@ -331,7 +331,7 @@ test "lookup_invalid_response" {
     try testing.expectError(error.ControlServiceResponseInvalid, r.result);
 }
 
-test "lookup_incomplete_segments_are_invalid" {
+test "lookup_leaves_out_incomplete_segments" {
     // a segment whose AS entry has no signed message
     var seg: Buf = .empty;
     defer seg.deinit(gpa);
@@ -349,7 +349,9 @@ test "lookup_incomplete_segments_are_invalid" {
 
     const r = try lookup(.{ .status = 0, .message = response.items }, ia("1-ff00:0:111"), ia("1-ff00:0:110"));
     defer server.freeCaptured(r.captured);
-    try testing.expectError(error.ControlServiceResponseInvalid, r.result);
+    const segments = try r.result;
+    defer path_segment.freeSegments(segments);
+    try testing.expectEqual(@as(usize, 0), segments.len);
 }
 
 test "lookup_gzip_messages_are_decompressed" {

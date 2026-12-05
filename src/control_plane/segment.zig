@@ -42,10 +42,11 @@ const gpa = sys.allocator;
 // The messages of the control plane as the types of the library
 
 fn hopFieldFromProto(msg: ?proto.HopField) Error!HopField {
+    // A hop field that is missing, or whose MAC does not have the length of a MAC, is invalid
     const m = msg orelse return error.ControlServiceResponseInvalid;
-    var mac: [hop_field.MAC_LEN]u8 = @splat(0);
-    const n = @min(m.mac.len, mac.len);
-    @memcpy(mac[0..n], m.mac[0..n]);
+    if (m.mac.len != hop_field.MAC_LEN) return error.ControlServiceResponseInvalid;
+    var mac: [hop_field.MAC_LEN]u8 = undefined;
+    @memcpy(&mac, m.mac);
     return .{
         .egress_router_alert = false,
         .ingress_router_alert = false,
@@ -62,6 +63,8 @@ const MapEntry = struct {
     key: u64 = 0,
     varint: u64 = 0,
     bytes: []const u8 = &.{},
+    /// Whether the entry has a value.
+    has_value: bool = false,
 };
 
 fn mapEntry(bytes: []const u8, value_is_message: bool) Error!MapEntry {
@@ -69,10 +72,13 @@ fn mapEntry(bytes: []const u8, value_is_message: bool) Error!MapEntry {
     var r = pb.Reader.init(bytes);
     while (try r.next()) |f| switch (f.number) {
         1 => e.key = try pb.Reader.expectVarint(f),
-        2 => if (value_is_message) {
-            e.bytes = try pb.Reader.expectBytes(f);
-        } else {
-            e.varint = try pb.Reader.expectVarint(f);
+        2 => {
+            if (value_is_message) {
+                e.bytes = try pb.Reader.expectBytes(f);
+            } else {
+                e.varint = try pb.Reader.expectVarint(f);
+            }
+            e.has_value = true;
         },
         else => {},
     };
@@ -137,6 +143,8 @@ fn staticInfoFromProto(bytes: []const u8) Error!as_entry.StaticInfoExtension {
         },
         3 => {
             const e = try mapEntry(try pb.Reader.expectBytes(f), true);
+            // An entry without coordinates is left out
+            if (!e.has_value) continue;
             var g = try geoFromProto(e.bytes);
             errdefer g.deinit();
             if (info.geo.fetchRemove(e.key)) |old| {
@@ -209,6 +217,8 @@ fn asEntryFromProto(bytes: []const u8) Error!AsEntry {
     };
 
     const he = hop_entry orelse return error.ControlServiceResponseInvalid;
+    // The number of peer entries is a u16 in csnet
+    if (peers.items.len > std.math.maxInt(u16)) return error.ControlServiceResponseInvalid;
     entry.hop_entry = .{
         .hop_field = try hopFieldFromProto(he.hop_field),
         .ingress_mtu = @truncate(he.ingress_mtu),
@@ -324,7 +334,8 @@ var warned_unverified = false;
 /// Converts the path segments of the repeated field `field` of a message of the control plane (the `Segments` of the
 /// control service, or the up, core or down segments of a `ListSegmentsResponse` of the endhost API). If a network with
 /// TRCs is given, the segments that cannot be verified against them are left out; without TRCs the segments are used
-/// unverified, with a warning. The result is allocated with `sys.allocator`, free it with `path_segment.freeSegments`.
+/// unverified, with a warning. Malformed segments are left out silently. The result is allocated with `sys.allocator`,
+/// free it with `path_segment.freeSegments`.
 pub fn segmentsFromProto(net: ?*const Network, message: []const u8, field: u32) Error![]PathSegment {
     // Without TRCs, the segments cannot be verified, see scion_network_load_trcs()
     const verify = if (net) |n| network_trcs.hasTrcs(n) else false;
@@ -352,7 +363,11 @@ pub fn segmentsFromProto(net: ?*const Network, message: []const u8, field: u32) 
                 continue;
             };
         }
-        var segment = try pathSegmentFromProto(bytes);
+        // A malformed segment, which a network without TRCs does not verify, is left out
+        var segment = pathSegmentFromProto(bytes) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            continue;
+        };
         errdefer segment.deinit();
         try segments.append(gpa, segment);
     }
