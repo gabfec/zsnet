@@ -342,8 +342,8 @@ pub const HostAddr = struct {
 pub const LookupFailure = enum { unknown_name, failed };
 
 /// Looks up the stream socket addresses of a host and a numeric port (`getaddrinfo` with AI_NUMERICSERV, and with
-/// AI_NUMERICHOST if `numeric_host`) of a family (`AF_UNSPEC` for any) and appends those that fit a
-/// `sockaddr_storage` to `out`, in the order of the lookup. Returns null on success, or why it failed.
+/// AI_NUMERICHOST if `numeric_host`) of a family (`AF_UNSPEC` for any) and appends them to `out`, in the order of the
+/// lookup. Returns null on success, or why it failed.
 pub fn lookupHost(host: [*:0]const u8, port: u16, family: c_int, numeric_host: bool, out: *std.ArrayList(HostAddr)) Error!?LookupFailure {
     var port_buf: [6]u8 = undefined;
     const port_text = std.fmt.bufPrint(&port_buf, "{d}", .{port}) catch unreachable;
@@ -363,7 +363,8 @@ pub fn lookupHost(host: [*:0]const u8, port: u16, family: c_int, numeric_host: b
     var it: ?*backend.addrinfo = first;
     while (it) |ai| : (it = ai.next) {
         const addr = ai.addr orelse continue;
-        if (ai.addrlen > @sizeOf(sockaddr_storage)) continue;
+        // The addresses of a stream socket fit a sockaddr_storage
+        std.debug.assert(ai.addrlen <= @sizeOf(sockaddr_storage));
         var host_addr: HostAddr = .{ .storage = std.mem.zeroes(sockaddr_storage), .len = ai.addrlen };
         @memcpy(@as([*]u8, @ptrCast(&host_addr.storage))[0..ai.addrlen], @as([*]const u8, @ptrCast(addr))[0..ai.addrlen]);
         try out.append(allocator, host_addr);

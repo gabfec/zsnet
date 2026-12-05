@@ -21,8 +21,9 @@ fn ipOf(addr: sys.HostAddr) !@import("../../addr.zig").SocketAddr {
 test "server_init_ipv4_with_prefix" {
     var server = try Server.init("http://10.0.0.1:8080/endhost/");
     defer server.deinit();
-    try testing.expectEqual(sys.AF_INET, server.addr.family());
-    const addr = try ipOf(server.addr);
+    try testing.expectEqual(@as(usize, 1), server.addrs.len);
+    try testing.expectEqual(sys.AF_INET, server.addrs[0].family());
+    const addr = try ipOf(server.addrs[0]);
     try testing.expectEqual(@as(u16, 8080), addr.port);
     try testing.expect(addr.ip.eql(.{ .v4 = .{ 10, 0, 0, 1 } }));
     try testing.expectEqualStrings("10.0.0.1:8080", server.host);
@@ -32,8 +33,9 @@ test "server_init_ipv4_with_prefix" {
 test "server_init_ipv6_default_port" {
     var server = try Server.init("http://[::1]");
     defer server.deinit();
-    try testing.expectEqual(sys.AF_INET6, server.addr.family());
-    try testing.expectEqual(@as(u16, 80), (try ipOf(server.addr)).port);
+    try testing.expectEqual(@as(usize, 1), server.addrs.len);
+    try testing.expectEqual(sys.AF_INET6, server.addrs[0].family());
+    try testing.expectEqual(@as(u16, 80), (try ipOf(server.addrs[0])).port);
     try testing.expectEqualStrings("[::1]", server.host);
     try testing.expectEqualStrings("", server.path_prefix);
 }
@@ -41,8 +43,9 @@ test "server_init_ipv6_default_port" {
 test "server_init_unix_socket" {
     var server = try Server.init("unix:/run/scion/endhost.sock");
     defer server.deinit();
-    try testing.expectEqual(sys.AF_UNIX, server.addr.family());
-    const un: *const sys.sockaddr_un = @ptrCast(&server.addr.storage);
+    try testing.expectEqual(@as(usize, 1), server.addrs.len);
+    try testing.expectEqual(sys.AF_UNIX, server.addrs[0].family());
+    const un: *const sys.sockaddr_un = @ptrCast(&server.addrs[0].storage);
     try testing.expectEqualStrings("/run/scion/endhost.sock", std.mem.sliceTo(&un.path, 0));
 }
 
@@ -110,8 +113,18 @@ test "parse_invalid_router_addresses" {
 
 // Calls the procedure on a mock server that answers with a response, and checks the result
 fn expectCall(response: ?[]const u8, unix_socket: bool, expected: Error![]const u8) !void {
+    return expectCallKeepOpen(response, unix_socket, false, expected);
+}
+
+// Like `expectCall`, with a server that keeps the connection open after its response if it should
+fn expectCallKeepOpen(response: ?[]const u8, unix_socket: bool, keep_open: bool, expected: Error![]const u8) !void {
     const request = [_]u8{ 0x08, 0x01 };
-    const reply: mock.Reply = .{ .path = if (unix_socket) PROCEDURE else "/api" ++ PROCEDURE, .request = &request, .response = response };
+    const reply: mock.Reply = .{
+        .path = if (unix_socket) PROCEDURE else "/api" ++ PROCEDURE,
+        .request = &request,
+        .response = response,
+        .keep_open = keep_open,
+    };
     var server_mock = try mock.MockServer.start(&.{reply}, unix_socket);
     var server = try Server.init(server_mock.url());
     const result = server.call(PROCEDURE, &request);
@@ -166,8 +179,91 @@ test "call_invalid_responses" {
     try expectCall("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nhello\r\n0\r\n\r\n", false, error.ControlServiceResponseInvalid);
 }
 
+// A server that keeps the connection open after its response, which ends with its length or its last chunk
+test "call_connection_kept_open" {
+    try expectCallKeepOpen("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false, true, "hello");
+    try expectCallKeepOpen("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false, true, "");
+    try expectCallKeepOpen("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", false, true, "hello");
+    try expectCallKeepOpen("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhel\r\n2\r\nlo\r\n0\r\n" ++
+        "Trailer: 1\r\n\r\n", false, true, "hello");
+    try expectCallKeepOpen("HTTP/1.1 501 Not Implemented\r\nContent-Length: 24\r\n\r\n{\"code\":\"unimplemented\"}", false, true, error.ControlServiceError);
+}
+
+// A response is parsed as in csnet: the status code follows "HTTP/1.", Content-Length is a number of strtoull with
+// trailing spaces or tabs, the last one counts, and Transfer-Encoding is chunked if it contains "chunked". The size of
+// a chunk is a hexadecimal number of strtoull, followed by anything until its line ends.
+test "call_responses_parsed_as_csnet" {
+    const ok = [_][2][]const u8{
+        .{ "HTTP/1.1 200\r\nContent-Length: 5\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.0 200 OK\r\nContent-Length: 005\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: , Chunked\r\n\r\nA;a=b\r\nhello, you\r\n0\r\n\r\n", "hello, you" },
+        .{ "HTTP/1.1 2000 OK\r\nContent-Length: 5\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200OK\r\nContent-Length: 5\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.9 200 OK\r\nContent-Length: 5\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nContent-Length:   \r\n\r\nhello", "" },
+        .{ "HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 4\r\n\r\nhello", "hell" },
+        // Not a Content-Length, so the body ends with the connection
+        .{ "HTTP/1.1 200 OK\r\nContent-Length : 5\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nno colon\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding:\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: notchunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n5\r\nhello\r\n0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n 5\r\nhello\r\n0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0x5\r\nhello\r\n0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5x\r\nhello\r\n0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n-0\r\n\r\n", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nContent-Length:5\r\nContent-Length: 5 \t\r\n\r\nhello", "hello" },
+        .{ "HTTP/1.1 200 OK\r\nTRANSFER-ENCODING: chunked\r\nContent-Length: 1\r\n\r\n5 ;a\r\nhello\r\n00\r\n\r\n", "hello" },
+    };
+    for (ok) |case| try expectCall(case[0], false, case[1]);
+
+    // The status code is not 200
+    try expectCall("HTTP/1.1 20 OK\r\nContent-Length: 5\r\n\r\nhello", false, error.ControlServiceError);
+    try expectCall("HTTP/1.1  200 OK\r\nContent-Length: 5\r\n\r\nhello", false, error.ControlServiceError);
+    const invalid = [_][]const u8{
+        "HTTP/2 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\nContent-Length: 5\n\nhello",
+        // A Content-Length beyond the body, or followed by something else than spaces or tabs
+        "HTTP/1.1 200 OK\r\nContent-Length: -5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 0x5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5, 5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5 5\r\n\r\nhello",
+        // A chunk without a size, one larger than the body, and no end of the trailer section
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\r\nhello\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffff\r\nhello\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n",
+    };
+    for (invalid) |response| try expectCall(response, false, error.ControlServiceResponseInvalid);
+}
+
 test "call_closed_without_answer" {
     try expectCall(null, false, error.ControlServiceRequestFail);
+}
+
+// A host with several addresses, of which the first one does not accept connections
+test "call_second_address" {
+    const response = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+    var server_mock = try mock.MockServer.start(&.{.{ .path = "/api" ++ PROCEDURE, .response = response }}, false);
+    var server = try Server.init(server_mock.url());
+    try testing.expectEqual(@as(usize, 1), server.addrs.len);
+    const addrs = try gpa.alloc(sys.HostAddr, 2);
+    const closed = sockaddr.toRaw(try @import("../test_server.zig").closedPort());
+    addrs[0] = .{ .storage = std.mem.zeroes(sys.sockaddr_storage), .len = closed.len };
+    @memcpy(@as([*]u8, @ptrCast(&addrs[0].storage))[0..closed.len], @as([*]const u8, @ptrCast(closed.ptr()))[0..closed.len]);
+    addrs[1] = server.addrs[0];
+    gpa.free(server.addrs);
+    server.addrs = addrs;
+
+    const result = server.call(PROCEDURE, &.{});
+    server.deinit();
+    try server_mock.stop();
+    const message = try result;
+    defer gpa.free(message);
+    try testing.expectEqualStrings("hello", message);
 }
 
 test "call_not_reachable" {

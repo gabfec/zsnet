@@ -26,12 +26,14 @@ const HTTP_PORT = 80;
 const MAX_HOST_LEN = 255;
 /// The time after which a send or a receive on the socket of a call fails, and so does the call.
 pub const TIMEOUT_SECONDS = 10;
+const INITIAL_RESPONSE_SIZE = 4096;
 const MAX_RESPONSE_SIZE = 16 * 1024 * 1024;
 
 /// A server of unary ConnectRPC calls.
 pub const Server = struct {
-    /// The TCP address, or the address of a Unix socket.
-    addr: sys.HostAddr,
+    /// The addresses of the host (TCP, or the address of a Unix socket), which a call tries in order, allocated with
+    /// `sys.allocator`.
+    addrs: []sys.HostAddr,
     /// The value of the Host header, allocated with `sys.allocator`.
     host: []u8,
     /// Prepended to the path of each procedure, without a trailing slash, allocated with `sys.allocator`.
@@ -39,17 +41,19 @@ pub const Server = struct {
 
     /// Sets up a server from a URL of the form `http://<host>[:<port>][/<prefix>]` or `unix:<path>`. The host is an
     /// IPv4 address, an IPv6 address in brackets, or a name, and the URL has no user information, query or fragment, and
-    /// no spaces or control characters. `error.NotSupported` for an https URL,
+    /// no spaces or control characters. A name is looked up once for all its addresses. `error.NotSupported` for an https URL,
     /// `error.AddrInvalid` for another invalid URL, and `error.ControlServiceConnectFail` if the name has no address or
     /// cannot be looked up.
     pub fn init(url: []const u8) Error!Server {
         if (std.mem.startsWith(u8, url, "https://")) return error.NotSupported;
 
         if (std.mem.startsWith(u8, url, "unix:")) {
-            const addr = try unixAddress(url["unix:".len..]);
+            const addrs = try gpa.alloc(sys.HostAddr, 1);
+            errdefer gpa.free(addrs);
+            addrs[0] = try unixAddress(url["unix:".len..]);
             const host = try gpa.dupe(u8, "localhost");
             errdefer gpa.free(host);
-            return .{ .addr = addr, .host = host, .path_prefix = try gpa.dupe(u8, "") };
+            return .{ .addrs = addrs, .host = host, .path_prefix = try gpa.dupe(u8, "") };
         }
 
         if (!std.mem.startsWith(u8, url, "http://")) return error.AddrInvalid;
@@ -59,23 +63,28 @@ pub const Server = struct {
         if (!isValidUrlPart(authority, true) or (slash != null and !isValidUrlPart(authority_and_path[slash.?..], false))) {
             return error.AddrInvalid;
         }
-        const addr = try parseAddress(authority, true, HTTP_PORT);
+        var addr_list = try lookup(authority, true, HTTP_PORT);
+        errdefer addr_list.deinit(gpa);
+        const addrs = try addr_list.toOwnedSlice(gpa);
+        errdefer gpa.free(addrs);
         const host = try gpa.dupe(u8, authority);
         errdefer gpa.free(host);
 
         // The prefix of the paths, without a trailing slash
         const prefix = if (slash) |s| authority_and_path[s..] else "";
-        return .{ .addr = addr, .host = host, .path_prefix = try gpa.dupe(u8, std.mem.trimEnd(u8, prefix, "/")) };
+        return .{ .addrs = addrs, .host = host, .path_prefix = try gpa.dupe(u8, std.mem.trimEnd(u8, prefix, "/")) };
     }
 
     pub fn deinit(self: *Server) void {
+        gpa.free(self.addrs);
         gpa.free(self.host);
         gpa.free(self.path_prefix);
         self.* = undefined;
     }
 
-    /// Calls a procedure, for example "/scion.endhost.v1.UnderlayService/ListUnderlays", with a request message. On
-    /// success, returns the message of the response, allocated with `sys.allocator`.
+    /// Calls a procedure, for example "/scion.endhost.v1.UnderlayService/ListUnderlays", with a request message, at the
+    /// first address of the server that accepts the connection. On success, returns the message of the response,
+    /// allocated with `sys.allocator`. `error.ControlServiceConnectFail` if no address accepts the connection.
     pub fn call(self: *const Server, procedure: []const u8, request: []const u8) Error![]u8 {
         var header: std.ArrayList(u8) = .empty;
         defer header.deinit(gpa);
@@ -92,35 +101,26 @@ pub const Server = struct {
         try sendAll(fd, header.items);
         try sendAll(fd, request);
 
-        // Read until the server closes the connection
-        var response: std.ArrayList(u8) = .empty;
-        defer response.deinit(gpa);
-        try receiveAll(fd, &response);
-        if (response.items.len == 0) return error.ControlServiceRequestFail;
-
-        // The message moves to the start of the buffer
-        const body = try parseResponse(response.items);
-        const body_len = body.len;
-        std.mem.copyForwards(u8, response.items[0..body_len], body);
-        response.shrinkRetainingCapacity(body_len);
-        return response.toOwnedSlice(gpa);
+        return receiveResponse(fd);
     }
 
-    // Connects to the server, and returns the socket, or null
+    // Connects to the first address of the server that accepts the connection, and returns the socket, or null
     fn connect(self: *const Server) ?c_int {
-        const fd = sys.socketFd(self.addr.family(), sys.SOCK_STREAM, 0);
-        if (fd < 0) return null;
+        for (self.addrs) |*addr| {
+            const fd = sys.socketFd(addr.family(), sys.SOCK_STREAM, 0);
+            if (fd < 0) continue;
 
-        const timeout: sys.timeval = .{ .sec = TIMEOUT_SECONDS, .usec = 0 };
-        _ = sys.setsockoptFd(fd, sys.SOL_SOCKET, sys.SO_RCVTIMEO, &timeout, @sizeOf(sys.timeval));
-        _ = sys.setsockoptFd(fd, sys.SOL_SOCKET, sys.SO_SNDTIMEO, &timeout, @sizeOf(sys.timeval));
-        if (sys.SO_NOSIGPIPE != 0) {
-            const one: c_int = 1;
-            _ = sys.setsockoptFd(fd, sys.SOL_SOCKET, sys.SO_NOSIGPIPE, &one, @sizeOf(c_int));
+            const timeout: sys.timeval = .{ .sec = TIMEOUT_SECONDS, .usec = 0 };
+            _ = sys.setsockoptFd(fd, sys.SOL_SOCKET, sys.SO_RCVTIMEO, &timeout, @sizeOf(sys.timeval));
+            _ = sys.setsockoptFd(fd, sys.SOL_SOCKET, sys.SO_SNDTIMEO, &timeout, @sizeOf(sys.timeval));
+            if (sys.SO_NOSIGPIPE != 0) {
+                const one: c_int = 1;
+                _ = sys.setsockoptFd(fd, sys.SOL_SOCKET, sys.SO_NOSIGPIPE, &one, @sizeOf(c_int));
+            }
+
+            if (sys.connectFd(fd, addr.ptr(), addr.len) == 0) return fd;
+            _ = sys.closeFd(fd);
         }
-
-        if (sys.connectFd(fd, self.addr.ptr(), self.addr.len) == 0) return fd;
-        _ = sys.closeFd(fd);
         return null;
     }
 };
@@ -137,18 +137,14 @@ fn sendAll(fd: c_int, data: []const u8) Error!void {
     }
 }
 
-// Receives until the server closes the connection, and appends what was received to `out`.
+// Receives some bytes into `buf`, which is not empty: their number, 0 once the server has closed the connection.
 // `error.ControlServiceRequestFail` on a failure, or after the timeout of the socket.
-fn receiveAll(fd: c_int, out: *std.ArrayList(u8)) Error!void {
+fn receive(fd: c_int, buf: []u8) Error!usize {
     while (true) {
-        if (out.items.len >= MAX_RESPONSE_SIZE) return error.ControlServiceResponseInvalid;
-        try out.ensureUnusedCapacity(gpa, @min(MAX_RESPONSE_SIZE - out.items.len, 4096));
-        const spare = out.unusedCapacitySlice();
-        const received = sys.recvFd(fd, spare.ptr, @min(spare.len, MAX_RESPONSE_SIZE - out.items.len), 0);
+        const received = sys.recvFd(fd, buf.ptr, buf.len, 0);
         if (received < 0 and sys.errno() == sys.EINTR) continue;
         if (received < 0) return error.ControlServiceRequestFail;
-        if (received == 0) return;
-        out.items.len += @intCast(received);
+        return @intCast(received);
     }
 }
 
@@ -197,6 +193,13 @@ fn parsePort(text: []const u8) ?u16 {
 /// may be left out to use a default port. `error.AddrInvalid` if the address is invalid, and
 /// `error.ControlServiceConnectFail` if the name has no address or cannot be looked up.
 pub fn parseAddress(str: []const u8, allow_names: bool, default_port: u16) Error!sys.HostAddr {
+    var addrs = try lookup(str, allow_names, default_port);
+    defer addrs.deinit(gpa);
+    return addrs.items[0];
+}
+
+// Looks up the addresses of `<host>[:<port>]`, see `parseAddress`: at least one, allocated with `sys.allocator`
+fn lookup(str: []const u8, allow_names: bool, default_port: u16) Error!std.ArrayList(sys.HostAddr) {
     // The host is either an IPv6 address in brackets, or ends at the colon before the port
     var host = str;
     var port: ?[]const u8 = null;
@@ -228,12 +231,12 @@ pub fn parseAddress(str: []const u8, allow_names: bool, default_port: u16) Error
     const numeric_host = bracketed or !allow_names;
     const family = if (bracketed) sys.AF_INET6 else if (allow_names) sys.AF_UNSPEC else sys.AF_INET;
     var addrs: std.ArrayList(sys.HostAddr) = .empty;
-    defer addrs.deinit(gpa);
+    errdefer addrs.deinit(gpa);
     if (try sys.lookupHost(host_z[0..host.len :0], port_value, family, numeric_host, &addrs) != null) {
         return lookupError(numeric_host);
     }
     if (addrs.items.len == 0) return error.AddrInvalid;
-    return addrs.items[0];
+    return addrs;
 }
 
 // Finds a string in a buffer
@@ -241,44 +244,76 @@ fn find(buf: []const u8, str: []const u8) ?usize {
     return std.mem.indexOf(u8, buf, str);
 }
 
-// Skips the spaces before a number and parses its digits of a base, like strtoull: null if there are no digits
-fn parseNumber(text: []const u8, base: u8, end: *usize) ?u64 {
+// What `strtoull` of the C library parses: the number at the start of `text`, after whitespace, with a sign, and in base
+// 16 with a "0x" prefix, or ULLONG_MAX if it overflows. `end` is the length that it parsed, 0 without digits.
+const Number = struct { value: u64, end: usize };
+
+fn strtoull(text: []const u8, base: u8) Number {
     var i: usize = 0;
-    while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
-    const start = i;
+    while (i < text.len and std.mem.indexOfScalar(u8, " \t\n\x0b\x0c\r", text[i]) != null) i += 1;
+    const negative = i < text.len and text[i] == '-';
+    if (i < text.len and (text[i] == '+' or text[i] == '-')) i += 1;
+    // A "0x" prefix without a hexadecimal digit after it is the number 0
+    if (base == 16 and i + 2 < text.len and text[i] == '0' and (text[i + 1] | 0x20) == 'x' and
+        std.ascii.isHex(text[i + 2]))
+    {
+        i += 2;
+    }
+    const digits_start = i;
     var value: u64 = 0;
+    var overflow = false;
     while (i < text.len) : (i += 1) {
         const digit = std.fmt.charToDigit(text[i], base) catch break;
-        value = value *% base +% digit;
+        const shifted = @mulWithOverflow(value, base);
+        const added = @addWithOverflow(shifted[0], digit);
+        if (shifted[1] != 0 or added[1] != 0) overflow = true;
+        value = added[0];
     }
-    if (i == start) return null;
-    end.* = i;
-    return value;
+    if (i == digits_start) return .{ .value = 0, .end = 0 };
+    if (overflow) return .{ .value = std.math.maxInt(u64), .end = i };
+    return .{ .value = if (negative) 0 -% value else value, .end = i };
 }
 
-// Decodes a body with the chunked transfer coding in place, see RFC 9112, section 7.1
-fn decodeChunked(body: []u8) Error![]u8 {
+// Walks the chunks of a body with the chunked transfer coding, see RFC 9112, section 7.1, and decodes them in place if
+// `decode` is set. Returns the length of the decoded body once the last chunk and the trailer section are complete, or
+// null if more of the body is needed.
+fn walkChunks(body: []u8, decode: bool) Error!?usize {
     var read: usize = 0;
     var write: usize = 0;
     while (true) {
-        var size_end: usize = undefined;
-        const chunk_size = parseNumber(body[read..], 16, &size_end) orelse return error.ControlServiceResponseInvalid;
-        const line_end = find(body[read + size_end ..], "\r\n") orelse return error.ControlServiceResponseInvalid;
-        read += size_end + line_end + 2;
-        if (chunk_size == 0) break;
-        if (chunk_size > body.len - read or body.len - read - chunk_size < 2) return error.ControlServiceResponseInvalid;
-        const size: usize = @intCast(chunk_size);
-        if (!std.mem.eql(u8, body[read + size ..][0..2], "\r\n")) return error.ControlServiceResponseInvalid;
-        std.mem.copyForwards(u8, body[write..][0..size], body[read..][0..size]);
-        write += size;
-        read += size + 2;
+        const size = strtoull(body[read..], 16);
+        const size_end = read + size.end;
+        const line_end = size_end + (find(body[size_end..], "\r\n") orelse return null);
+        if (size.end == 0) return error.ControlServiceResponseInvalid;
+        read = line_end + 2;
+        if (size.value == 0) {
+            // The trailer section ends with an empty line
+            const trailer = body[read..];
+            if (!std.mem.startsWith(u8, trailer, "\r\n") and find(trailer, "\r\n\r\n") == null) return null;
+            break;
+        }
+        const left = body.len - read;
+        if (size.value > left or left - size.value < 2) return null;
+        const chunk_size: usize = @intCast(size.value);
+        if (!std.mem.eql(u8, body[read + chunk_size ..][0..2], "\r\n")) return error.ControlServiceResponseInvalid;
+        if (decode) std.mem.copyForwards(u8, body[write..][0..chunk_size], body[read..][0..chunk_size]);
+        write += chunk_size;
+        read += chunk_size + 2;
     }
-    return body[0..write];
+    return write;
 }
 
-// Finds the body of an HTTP response with the status code 200, see RFC 9112
-fn parseResponse(response: []u8) Error![]u8 {
-    const headers_end = find(response, "\r\n\r\n") orelse return error.ControlServiceResponseInvalid;
+// The body of a response, in its buffer
+const Body = struct { start: usize, len: usize };
+
+// Finds the body of an HTTP response with the status code 200, see RFC 9112, in what has been received of it. Returns
+// the body once the response is complete, which it is at its Content-Length or last chunk, or else when the server
+// closes the connection, or null if more of it is needed.
+fn parseResponse(response: []u8, closed: bool) Error!?Body {
+    const headers_end = find(response, "\r\n\r\n") orelse {
+        if (!closed) return null;
+        return if (response.len == 0) error.ControlServiceRequestFail else error.ControlServiceResponseInvalid;
+    };
     if (response.len < "HTTP/1.1 200".len or !std.mem.startsWith(u8, response, "HTTP/1.")) {
         return error.ControlServiceResponseInvalid;
     }
@@ -287,36 +322,69 @@ fn parseResponse(response: []u8) Error![]u8 {
     if (!std.mem.eql(u8, response["HTTP/1.1 ".len..][0..3], "200")) return error.ControlServiceError;
 
     var chunked = false;
-    var content_length: ?u64 = null;
-    var line_start = find(response, "\r\n").? + 2;
-    while (line_start < headers_end) {
-        const line_end = line_start + find(response[line_start .. headers_end + 2], "\r\n").?;
-        const line = response[line_start..line_end];
+    var has_content_length = false;
+    var content_length: u64 = 0;
+    var line = find(response, "\r\n").? + 2;
+    while (line < headers_end) {
+        const line_end = line + find(response[line .. headers_end + 2], "\r\n").?;
         const content_length_name = "content-length:";
         const transfer_encoding_name = "transfer-encoding:";
-        if (line.len > content_length_name.len and std.ascii.startsWithIgnoreCase(line, content_length_name)) {
-            const value = line[content_length_name.len..];
-            // Without digits, the value is 0 and has to be empty
-            var end: usize = 0;
-            content_length = parseNumber(value, 10, &end) orelse 0;
-            if (std.mem.trim(u8, value[end..], " \t").len != 0) return error.ControlServiceResponseInvalid;
-        } else if (line.len > transfer_encoding_name.len and std.ascii.startsWithIgnoreCase(line, transfer_encoding_name)) {
-            const value = line[transfer_encoding_name.len..];
-            var i: usize = 0;
-            while (i + "chunked".len <= value.len) : (i += 1) {
-                if (std.ascii.startsWithIgnoreCase(value[i..], "chunked")) chunked = true;
+        if (line_end - line > content_length_name.len and
+            std.ascii.startsWithIgnoreCase(response[line..], content_length_name))
+        {
+            const value_start = line + content_length_name.len;
+            const number = strtoull(response[value_start..], 10);
+            content_length = number.value;
+            has_content_length = true;
+            var number_end = value_start + number.end;
+            while (number_end < line_end and (response[number_end] == ' ' or response[number_end] == '\t')) number_end += 1;
+            if (number_end != line_end) return error.ControlServiceResponseInvalid;
+        } else if (line_end - line > transfer_encoding_name.len and
+            std.ascii.startsWithIgnoreCase(response[line..], transfer_encoding_name))
+        {
+            if (std.ascii.findIgnoreCase(response[line + transfer_encoding_name.len .. line_end], "chunked") != null) {
+                chunked = true;
             }
         }
-        line_start = line_end + 2;
+        line = line_end + 2;
     }
 
-    const body = response[headers_end + 4 ..];
-    if (chunked) return decodeChunked(body);
-    if (content_length) |len| {
-        if (len > body.len) return error.ControlServiceResponseInvalid;
-        return body[0..@intCast(len)];
+    const start = headers_end + 4;
+    const body = response[start..];
+    if (chunked) {
+        // The chunks are decoded once they are all there
+        if (try walkChunks(body, false) == null) {
+            return if (closed) error.ControlServiceResponseInvalid else null;
+        }
+        return .{ .start = start, .len = (try walkChunks(body, true)).? };
     }
-    return body;
+    if (has_content_length) {
+        if (content_length > body.len) return if (closed) error.ControlServiceResponseInvalid else null;
+        return .{ .start = start, .len = @intCast(content_length) };
+    }
+    if (!closed) return null;
+    return .{ .start = start, .len = body.len };
+}
+
+// Receives a response until it is complete, which a server that keeps the connection open does not tell otherwise, and
+// returns its body, allocated with `sys.allocator`
+fn receiveResponse(fd: c_int) Error![]u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(gpa);
+    while (true) {
+        // The buffer of csnet keeps a byte for a terminating 0
+        const room = MAX_RESPONSE_SIZE - 1 - buf.items.len;
+        if (room == 0) return error.ControlServiceResponseInvalid;
+        try buf.ensureUnusedCapacity(gpa, @min(room, INITIAL_RESPONSE_SIZE));
+        const spare = buf.unusedCapacitySlice();
+        const received = try receive(fd, spare[0..@min(spare.len, room)]);
+        buf.items.len += received;
+        const body = try parseResponse(buf.items, received == 0) orelse continue;
+        // The message moves to the start of the buffer
+        std.mem.copyForwards(u8, buf.items[0..body.len], buf.items[body.start..][0..body.len]);
+        buf.shrinkRetainingCapacity(body.len);
+        return buf.toOwnedSlice(gpa);
+    }
 }
 
 test {

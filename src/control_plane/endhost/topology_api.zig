@@ -103,7 +103,7 @@ fn fetchTopology(server: *const connectrpc.Server, ia: ?Ia) Error!*Topology {
 
     const response = try server.call(proto.LIST_UNDERLAYS, request.items);
     defer gpa.free(response);
-    return topologyFromUnderlays(response, ia, server.addr.family());
+    return topologyFromUnderlays(response, ia, server.addrs[0].family());
 }
 
 /// Creates a topology with the endhost API at `url` (`http://<host>[:<port>][/<prefix>]` or `unix:<path>`), which

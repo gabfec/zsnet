@@ -40,6 +40,8 @@ pub const Reply = struct {
     request: ?[]const u8 = null,
     /// The HTTP response, null to close the connection without an answer.
     response: ?[]const u8 = null,
+    /// Whether the server keeps the connection open after the response, until the client closes it.
+    keep_open: bool = false,
 };
 
 pub const MockServer = struct {
@@ -111,6 +113,10 @@ fn serve(listen_fd: c_int, replies: []const Reply) noreturn {
             sendAll(fd, bad_request);
         } else if (reply.response) |response| {
             sendAll(fd, response);
+        }
+        if (reply.keep_open) {
+            var buf: [256]u8 = undefined;
+            while (waitFor(fd, 10_000) and sys.recvFd(fd, &buf, buf.len, 0) > 0) {}
         }
         _ = sys.closeFd(fd);
     }
