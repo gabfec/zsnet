@@ -55,6 +55,14 @@ test "server_init_invalid_urls" {
     try testing.expectError(error.AddrInvalid, Server.init("unix:"));
 }
 
+// A name that cannot be looked up is a valid address of a server that cannot be reached, for now
+test "server_init_unknown_name" {
+    // The top-level domain invalid has no names, see RFC 2606
+    try testing.expectError(error.ControlServiceConnectFail, Server.init("http://csnet.invalid:8080"));
+    const Topology = @import("../topology.zig").Topology;
+    try testing.expectError(error.ControlServiceConnectFail, Topology.fromEndhostApi("http://csnet.invalid", null));
+}
+
 // The routers of the endhost API have addresses with an IP and a port
 test "parse_router_addresses" {
     const v4 = try connectrpc.parseAddress("192.0.2.1:30042", false, 0);

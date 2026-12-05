@@ -74,8 +74,9 @@ pub const Topology = struct {
     /// and whose networks use it as the API of the control plane. `url` is `http://<host>[:<port>][/<prefix>]`, where
     /// the host is an IPv4 address, an IPv6 address in brackets or a name, or `unix:<path>` for a Unix socket (not on
     /// the ESP32). `ia` is the local AS, or null if the endhost API serves only one AS. `error.NotSupported` for an
-    /// https URL, `error.AddrInvalid` for another invalid URL, `error.TopologyInvalid` if the endhost API does not serve
-    /// the AS, or serves several ASes and `ia` is null. The library does not use TLS: reach the endhost API over a
+    /// https URL, `error.AddrInvalid` for another invalid URL, `error.ControlServiceConnectFail` if the name of the host
+    /// has no address, cannot be looked up (for example without a DNS server), or the endhost API cannot be reached,
+    /// `error.TopologyInvalid` if the endhost API does not serve the AS, or serves several ASes and `ia` is null. The library does not use TLS: reach the endhost API over a
     /// trusted network or a Unix socket. Returns a topology with one reference.
     pub fn fromEndhostApi(url: []const u8, ia: ?Ia) Error!*Topology {
         return topology_api.fromEndhostApi(url, ia);

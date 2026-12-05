@@ -39,7 +39,8 @@ pub const Server = struct {
 
     /// Sets up a server from a URL of the form `http://<host>[:<port>][/<prefix>]` or `unix:<path>`. The host is an
     /// IPv4 address, an IPv6 address in brackets, or a name. `error.NotSupported` for an https URL,
-    /// `error.AddrInvalid` for another invalid URL.
+    /// `error.AddrInvalid` for another invalid URL, and `error.ControlServiceConnectFail` if the name has no address or
+    /// cannot be looked up.
     pub fn init(url: []const u8) Error!Server {
         if (std.mem.startsWith(u8, url, "https://")) return error.NotSupported;
 
@@ -147,6 +148,11 @@ fn receiveAll(fd: c_int, out: *std.ArrayList(u8)) Error!void {
     }
 }
 
+// The error of a failed lookup: a name that cannot be looked up now is not invalid, as it might resolve later
+fn lookupError(numeric_host: bool) Error {
+    return if (numeric_host) error.AddrInvalid else error.ControlServiceConnectFail;
+}
+
 // The address of a Unix socket, `error.NotSupported` where there are none
 fn unixAddress(path: []const u8) Error!sys.HostAddr {
     if (comptime !sys.has_unix_sockets) {
@@ -163,7 +169,8 @@ fn unixAddress(path: []const u8) Error!sys.HostAddr {
 
 /// Parses an address of the form `<host>:<port>`, where the host is an IPv4 address or an IPv6 address in brackets.
 /// If names are allowed, the host may also be a name, and the port may be left out to use a default port.
-/// `error.AddrInvalid` if the address is invalid.
+/// `error.AddrInvalid` if the address is invalid, and `error.ControlServiceConnectFail` if the name has no address or
+/// cannot be looked up.
 pub fn parseAddress(str: []const u8, allow_names: bool, default_port: u16) Error!sys.HostAddr {
     // The host is either in brackets, or ends at the last colon
     var host = str;
@@ -194,8 +201,9 @@ pub fn parseAddress(str: []const u8, allow_names: bool, default_port: u16) Error
     host_z[host.len] = 0;
     var addrs: std.ArrayList(sys.HostAddr) = .empty;
     defer addrs.deinit(gpa);
-    if (try sys.lookupHost(host_z[0..host.len :0], port_value, sys.AF_UNSPEC, !allow_names, &addrs) != null) {
-        return error.AddrInvalid;
+    const numeric_host = !allow_names;
+    if (try sys.lookupHost(host_z[0..host.len :0], port_value, sys.AF_UNSPEC, numeric_host, &addrs) != null) {
+        return lookupError(numeric_host);
     }
     if (addrs.items.len == 0) return error.AddrInvalid;
     return addrs.items[0];
