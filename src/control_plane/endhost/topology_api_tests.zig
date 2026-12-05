@@ -21,7 +21,10 @@ fn ia(s: []const u8) Ia {
 fn createTopology(local_ia: ?Ia, two_local_ases: bool) !Error!*Topology {
     const response = try mock.underlaysResponse(two_local_ases);
     defer testing.allocator.free(response);
-    var server = try mock.MockServer.start(&.{.{ .path = LIST_UNDERLAYS_PATH, .response = response }}, false);
+    var request: std.ArrayList(u8) = .empty;
+    defer request.deinit(@import("../../sys.zig").allocator);
+    if (local_ia) |i| try @import("../protobuf.zig").putVarintField(&request, 1, i.raw());
+    var server = try mock.MockServer.start(&.{.{ .path = LIST_UNDERLAYS_PATH, .request = request.items, .response = response }}, false);
     const result = Topology.fromEndhostApi(server.url(), local_ia);
     try server.stop();
     return result;

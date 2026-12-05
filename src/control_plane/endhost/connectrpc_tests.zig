@@ -70,7 +70,7 @@ test "parse_router_addresses" {
 // Calls the procedure on a mock server that answers with a response, and checks the result
 fn expectCall(response: ?[]const u8, unix_socket: bool, expected: Error![]const u8) !void {
     const request = [_]u8{ 0x08, 0x01 };
-    const reply: mock.Reply = .{ .path = if (unix_socket) PROCEDURE else "/api" ++ PROCEDURE, .response = response };
+    const reply: mock.Reply = .{ .path = if (unix_socket) PROCEDURE else "/api" ++ PROCEDURE, .request = &request, .response = response };
     var server_mock = try mock.MockServer.start(&.{reply}, unix_socket);
     var server = try Server.init(server_mock.url());
     const result = server.call(PROCEDURE, &request);
@@ -115,7 +115,7 @@ test "call_unix_socket" {
 }
 
 test "call_error_status" {
-    try expectCall("HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nContent-Length: 23\r\n\r\n" ++
+    try expectCall("HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nContent-Length: 24\r\n\r\n" ++
         "{\"code\":\"unimplemented\"}", false, error.ControlServiceError);
 }
 

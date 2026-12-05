@@ -36,6 +36,8 @@ extern "c" fn getpid() c_int;
 pub const Reply = struct {
     /// The path of the request, the server answers 400 to another one.
     path: []const u8,
+    /// The protobuf message of the request, null for any, else the server answers 400 to another one.
+    request: ?[]const u8 = null,
     /// The HTTP response, null to close the connection without an answer.
     response: ?[]const u8 = null,
 };
@@ -84,29 +86,35 @@ pub const MockServer = struct {
         return server;
     }
 
-    /// Waits until the mock server has answered all the connections.
+    /// Waits until the mock server has answered all the connections, and fails if it did not answer them all, or if a
+    /// request was not the expected one.
     pub fn stop(self: *MockServer) !void {
         var status: c_int = 0;
         if (waitpid(self.pid, &status, 0) != self.pid) return error.TestUnexpectedResult;
         if (self.unix_path[0] != 0) _ = unlink(&self.unix_path);
+        // Exited with 0
+        if (status != 0) return error.TestMockServerFailed;
     }
 };
 
 // The child process
+// A test that does not make all the requests fails after 10 s instead of waiting forever.
 fn serve(listen_fd: c_int, replies: []const Reply) noreturn {
     const bad_request = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+    var all_expected = true;
     for (replies) |reply| {
         if (!waitFor(listen_fd, 10_000)) _exit(1);
         const fd = accept(listen_fd, null, null);
         if (fd < 0) _exit(1);
         if (!readRequest(fd, reply)) {
+            all_expected = false;
             sendAll(fd, bad_request);
         } else if (reply.response) |response| {
             sendAll(fd, response);
         }
         _ = sys.closeFd(fd);
     }
-    _exit(0);
+    _exit(if (all_expected) 0 else 1);
 }
 
 fn waitFor(fd: c_int, timeout_ms: c_int) bool {
@@ -123,7 +131,7 @@ fn sendAll(fd: c_int, data: []const u8) void {
     }
 }
 
-// Reads a request, its header and as many bytes of body as the header announces, and returns whether it has the path
+// Reads a request, its header and as many bytes of body as the header announces, and returns whether it is the request
 // of the reply
 fn readRequest(fd: c_int, reply: Reply) bool {
     var request: [65536]u8 = undefined;
@@ -150,7 +158,10 @@ fn readRequest(fd: c_int, reply: Reply) bool {
 
     var line_buf: [256]u8 = undefined;
     const request_line = std.fmt.bufPrint(&line_buf, "POST {s} HTTP/1.1\r\n", .{reply.path}) catch return false;
-    return std.mem.startsWith(u8, request[0..len], request_line);
+    const b = body orelse return false;
+    if (!std.mem.startsWith(u8, request[0..len], request_line)) return false;
+    const expected = reply.request orelse return true;
+    return body_len == expected.len and std.mem.eql(u8, request[b..][0..expected.len], expected);
 }
 
 /// An HTTP response with the status 200 and a body, which the caller frees.

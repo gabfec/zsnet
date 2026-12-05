@@ -12,6 +12,7 @@ const CertChain = @import("../pki/cert_chain.zig").CertChain;
 const testing_pki = @import("../pki/cert_chain.zig").testing_pki;
 const pb = @import("../protobuf.zig");
 const mock = @import("mock_server.zig");
+const proto = @import("proto.zig");
 
 const testing = std.testing;
 const gpa = sys.allocator;
@@ -36,7 +37,8 @@ const TestNetwork = struct {
         const underlays = try mock.underlaysResponse(false);
         defer testing.allocator.free(underlays);
         var all: [4]mock.Reply = undefined;
-        all[0] = .{ .path = LIST_UNDERLAYS_PATH, .response = underlays };
+        // The topology asks for the underlays of all the local ASes
+        all[0] = .{ .path = LIST_UNDERLAYS_PATH, .request = "", .response = underlays };
         @memcpy(all[1..][0..replies.len], replies);
         var server = try mock.MockServer.start(all[0 .. 1 + replies.len], false);
         errdefer server.stop() catch {};
@@ -50,10 +52,31 @@ const TestNetwork = struct {
     }
 };
 
+fn segmentsRequest(src: Ia, dst: Ia) !Buf {
+    var out: Buf = .empty;
+    try proto.encodeListSegmentsRequest(&out, src.raw(), dst.raw());
+    return out;
+}
+
+fn chainsRequest(isd_as: Ia, subject_key_id: []const u8) !Buf {
+    var out: Buf = .empty;
+    const time: u32 = @intCast(testing_pki.VALID_TIME);
+    try proto.encodeListChainsRequest(&out, isd_as.raw(), subject_key_id, time, time);
+    return out;
+}
+
+fn trcRequest(isd: u16, base: u64, serial: u64) !Buf {
+    var out: Buf = .empty;
+    try proto.encodeGetTrcRequest(&out, isd, base, serial);
+    return out;
+}
+
 test "fetch_no_segments" {
     const response = try mock.okResponse("");
     defer testing.allocator.free(response);
-    var t = try TestNetwork.create(&.{.{ .path = LIST_SEGMENTS_PATH, .response = response }});
+    var request = try segmentsRequest(ia("1-ff00:0:111"), ia("2-ff00:0:211"));
+    defer request.deinit(gpa);
+    var t = try TestNetwork.create(&.{.{ .path = LIST_SEGMENTS_PATH, .request = request.items, .response = response }});
     defer t.deinit();
 
     var segments = try control_plane.fetchSegments(&t.network, t.topology.ia, ia("2-ff00:0:211"));
@@ -64,9 +87,90 @@ test "fetch_no_segments" {
     try testing.expectEqual(@as(usize, 0), segments.downs.len);
 }
 
+// A path segment with one AS entry, whose segment ID tells the segments apart. `mac` and `hop_entry` change the
+// hop field: its MAC, or no hop entry at all.
+fn pbSegment(out: *Buf, field: u32, segment_id: u16, local: Ia, next: Ia, mac: []const u8, hop_entry: bool, info: ?[]const u8) !void {
+    var hop_field: Buf = .empty;
+    defer hop_field.deinit(gpa);
+    try pb.putVarintField(&hop_field, 2, 1);
+    try pb.putVarintField(&hop_field, 3, 63);
+    try pb.putBytesField(&hop_field, 4, mac);
+    var entry: Buf = .empty;
+    defer entry.deinit(gpa);
+    try pb.putBytesField(&entry, 1, hop_field.items);
+    var body: Buf = .empty;
+    defer body.deinit(gpa);
+    try pb.putVarintField(&body, 1, local.raw());
+    try pb.putVarintField(&body, 2, next.raw());
+    if (hop_entry) try pb.putBytesField(&body, 3, entry.items);
+    try pb.putVarintField(&body, 5, 1472);
+    var header_and_body: Buf = .empty;
+    defer header_and_body.deinit(gpa);
+    try pb.putBytesField(&header_and_body, 2, body.items);
+    var signed: Buf = .empty;
+    defer signed.deinit(gpa);
+    try pb.putBytesField(&signed, 1, header_and_body.items);
+    var as_entry: Buf = .empty;
+    defer as_entry.deinit(gpa);
+    try pb.putBytesField(&as_entry, 1, signed.items);
+
+    var segment_info: Buf = .empty;
+    defer segment_info.deinit(gpa);
+    try pb.putVarintField(&segment_info, 1, 1);
+    try pb.putVarintField(&segment_info, 2, segment_id);
+    var segment: Buf = .empty;
+    defer segment.deinit(gpa);
+    try pb.putBytesField(&segment, 1, info orelse segment_info.items);
+    try pb.putBytesField(&segment, 2, as_entry.items);
+    try pb.putBytesField(out, field, segment.items);
+}
+
+const MAC = [_]u8{ 1, 2, 3, 4, 5, 6 };
+
+// Checks that a list has the one segment of an AS
+fn expectSegments(segments: []const @import("../../common/path_segment.zig").PathSegment, segment_id: u16, local: Ia) !void {
+    try testing.expectEqual(@as(usize, 1), segments.len);
+    try testing.expectEqual(segment_id, segments[0].info.segment_id);
+    try testing.expectEqual(@as(usize, 1), segments[0].as_entries.len);
+    try testing.expectEqual(local, segments[0].as_entries[0].local);
+}
+
+// The up, core and down segments of a response keep their types, see the SegmentType of seg.proto
+test "fetch_up_core_and_down_segments" {
+    // A path from src through the core ASes core_1 and core_2 to dst
+    const src = ia("1-ff00:0:111");
+    const core_1 = ia("1-ff00:0:110");
+    const core_2 = ia("2-ff00:0:210");
+    const dst = ia("2-ff00:0:211");
+
+    // A segment starts at a core AS, and its ID tells it apart from the others
+    var body: Buf = .empty;
+    defer body.deinit(gpa);
+    try pbSegment(&body, proto.UP_SEGMENTS, 0x1111, core_1, src, &MAC, true, null);
+    try pbSegment(&body, proto.CORE_SEGMENTS, 0x2222, core_2, core_1, &MAC, true, null);
+    try pbSegment(&body, proto.DOWN_SEGMENTS, 0x3333, core_2, dst, &MAC, true, null);
+    const response = try mock.okResponse(body.items);
+    defer testing.allocator.free(response);
+    var request = try segmentsRequest(src, dst);
+    defer request.deinit(gpa);
+    var t = try TestNetwork.create(&.{.{ .path = LIST_SEGMENTS_PATH, .request = request.items, .response = response }});
+    defer t.deinit();
+
+    var segments = try control_plane.fetchSegments(&t.network, src, dst);
+    defer segments.deinit();
+    try t.mock.stop();
+
+    // Each list has the segment of its type
+    try expectSegments(segments.ups, 0x1111, core_1);
+    try expectSegments(segments.cores, 0x2222, core_2);
+    try expectSegments(segments.downs, 0x3333, core_2);
+}
+
 test "fetch_segments_error" {
     const response = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
-    var t = try TestNetwork.create(&.{.{ .path = LIST_SEGMENTS_PATH, .response = response }});
+    var request = try segmentsRequest(ia("1-ff00:0:111"), ia("2-ff00:0:211"));
+    defer request.deinit(gpa);
+    var t = try TestNetwork.create(&.{.{ .path = LIST_SEGMENTS_PATH, .request = request.items, .response = response }});
     defer t.deinit();
 
     try testing.expectError(error.ControlServiceError, control_plane.fetchSegments(&t.network, t.topology.ia, ia("2-ff00:0:211")));
@@ -92,9 +196,11 @@ test "fetch_chain" {
     var expected = try CertChain.parse(as_cert, ca_cert);
     defer expected.deinit();
 
+    var requests = [_]Buf{ try chainsRequest(expected.ia, expected.as.subject_key_id), try chainsRequest(expected.ia, &.{ 1, 2, 3 }) };
+    defer for (&requests) |*r| r.deinit(gpa);
     var t = try TestNetwork.create(&.{
-        .{ .path = LIST_CHAINS_PATH, .response = response },
-        .{ .path = LIST_CHAINS_PATH, .response = response },
+        .{ .path = LIST_CHAINS_PATH, .request = requests[0].items, .response = response },
+        .{ .path = LIST_CHAINS_PATH, .request = requests[1].items, .response = response },
     });
     defer t.deinit();
     try t.network.loadTrcs("trcs");
@@ -119,9 +225,11 @@ test "fetch_trc" {
     const empty_response = try mock.okResponse("");
     defer testing.allocator.free(empty_response);
 
+    var requests = [_]Buf{ try trcRequest(1, 1, 1), try trcRequest(1, 1, 2) };
+    defer for (&requests) |*r| r.deinit(gpa);
     var t = try TestNetwork.create(&.{
-        .{ .path = GET_TRC_PATH, .response = response },
-        .{ .path = GET_TRC_PATH, .response = empty_response },
+        .{ .path = GET_TRC_PATH, .request = requests[0].items, .response = response },
+        .{ .path = GET_TRC_PATH, .request = requests[1].items, .response = empty_response },
     });
     defer t.deinit();
 
