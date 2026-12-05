@@ -1,17 +1,18 @@
-//! Tests of the segment lookup: the cmocka tests of csnet (tests/unit/control_plane/test_segment.c) and the ones of
-//! rsnet, against a fake control service (test_server.zig).
+//! Tests of the control service as the API of the control plane: the cmocka tests of csnet
+//! (tests/unit/control_plane/control_service/test_control_service.c) and the ones of rsnet, against a fake control
+//! service (../test_server.zig).
 
 const std = @import("std");
-const sys = @import("../sys.zig");
-const Error = @import("../error.zig").Error;
-const Ia = @import("../ia.zig").Ia;
-const segment = @import("segment.zig");
-const path_segment = @import("../common/path_segment.zig");
-const as_entry = @import("../common/as_entry.zig");
-const path_metadata = @import("path_metadata.zig");
-const pb = @import("protobuf.zig");
-const proto = @import("proto.zig");
-const server = @import("test_server.zig");
+const sys = @import("../../sys.zig");
+const Error = @import("../../error.zig").Error;
+const Ia = @import("../../ia.zig").Ia;
+const control_service = @import("control_service.zig");
+const path_segment = @import("../../common/path_segment.zig");
+const as_entry = @import("../../common/as_entry.zig");
+const path_metadata = @import("../path_metadata.zig");
+const pb = @import("../protobuf.zig");
+const proto = @import("../proto.zig");
+const server = @import("../test_server.zig");
 
 const testing = std.testing;
 const gpa = sys.allocator;
@@ -20,10 +21,10 @@ fn ia(s: []const u8) Ia {
     return Ia.parse(s) catch unreachable;
 }
 
-const Pair = segment.SplitSegments.Pair;
+const Pair = control_service.SplitSegments.Pair;
 
-fn expectSplit(src: Ia, src_core: bool, dst: Ia, dst_core: bool, expected: segment.SplitSegments) !void {
-    const got = try segment.splitSegments(src, src_core, dst, dst_core);
+fn expectSplit(src: Ia, src_core: bool, dst: Ia, dst_core: bool, expected: control_service.SplitSegments) !void {
+    const got = try control_service.splitSegments(src, src_core, dst, dst_core);
     try testing.expectEqual(expected, got);
 }
 
@@ -32,7 +33,7 @@ test "split_segments_same_as" {
     try expectSplit(a, false, a, false, .{});
 }
 
-// Case (2): both ASes are core, regardless of ISD - a single CORE segment.
+// Case (2): both ASes are core, regardless of ISD - a single CORE control_service.
 test "split_segments_both_core" {
     const src = ia("1-ff00:0:110");
     const dst = ia("1-ff00:0:120");
@@ -92,24 +93,13 @@ test "split_segments_diff_isd_neither_core" {
     });
 }
 
-test "free_pathseglist_internal" {
-    const list = try gpa.alloc(path_segment.PathSegment, 2);
-    list[0] = .{};
-    list[1] = .{};
-    // the entries of the segments are freed as well
-    list[1].as_entries = try gpa.alloc(as_entry.AsEntry, 1);
-    list[1].as_entries[0] = .{};
-    list[1].as_entries[0].peer_entries = try gpa.alloc(as_entry.PeerEntry, 2);
-    path_segment.freeSegments(list);
-}
-
 // ---- requests to servers that do not speak gRPC
 
-fn expectRequestsFail(addr: @import("../addr.zig").SocketAddr, expected: Error) !void {
+fn expectRequestsFail(addr: @import("../../addr.zig").SocketAddr, expected: Error) !void {
     const src = ia("1-ff00:0:111");
     const dst = ia("1-ff00:0:112");
-    try testing.expectError(expected, segment.lookupAt(addr, src, dst));
-    try testing.expectError(expected, segment.dstCoreCheckAt(addr, src, dst));
+    try testing.expectError(expected, control_service.lookupAt(addr, src, dst));
+    try testing.expectError(expected, control_service.dstCoreCheckAt(addr, src, dst));
 }
 
 test "requests_control_service_not_reachable" {
@@ -256,7 +246,7 @@ const Lookup = struct { result: Error![]path_segment.PathSegment, captured: []se
 
 fn lookup(reply: server.Reply, src: Ia, dst: Ia) !Lookup {
     var s = try server.Server.start(reply, 1);
-    const result = segment.lookupAt(s.addr, src, dst);
+    const result = control_service.lookupAt(s.addr, src, dst);
     return .{ .result = result, .captured = try s.finish() };
 }
 
@@ -381,7 +371,7 @@ test "lookup_gzip_messages_are_decompressed" {
 
 fn coreCheck(reply: server.Reply, src: Ia, dst: Ia) !struct { result: Error!bool, captured: []server.Captured } {
     var s = try server.Server.start(reply, 1);
-    const result = segment.dstCoreCheckAt(s.addr, src, dst);
+    const result = control_service.dstCoreCheckAt(s.addr, src, dst);
     return .{ .result = result, .captured = try s.finish() };
 }
 
@@ -423,7 +413,7 @@ test "dst_core_check_different_isd" {
 }
 
 test "path_segments_lookup and dst_core_check of a topology" {
-    const Topology = @import("topology.zig").Topology;
+    const Topology = @import("../topology.zig").Topology;
     var response = try pbResponse(3, 1);
     defer response.deinit(gpa);
     var s = try server.Server.start(.{ .status = 0, .message = response.items }, 2);
@@ -433,19 +423,19 @@ test "path_segments_lookup and dst_core_check of a topology" {
     );
     defer topo.release();
     topo.cs_addr = s.addr;
-    var net = @import("network.zig").Network.init(topo);
+    var net = @import("../network.zig").Network.init(topo);
     defer net.deinit();
-    const segments = try segment.pathSegmentsLookup(&net, ia("1-ff00:0:111"), ia("1-ff00:0:110"));
+    const segments = try control_service.pathSegmentsLookup(&net, ia("1-ff00:0:111"), ia("1-ff00:0:110"));
     path_segment.freeSegments(segments);
-    try testing.expect(try segment.dstCoreCheck(topo, ia("1-ff00:0:111"), ia("1-ff00:0:110")));
+    try testing.expect(try control_service.dstCoreCheckAt(topo.cs_addr, ia("1-ff00:0:111"), ia("1-ff00:0:110")));
     server.freeCaptured(try s.finish());
 }
 
 // A network with TRCs leaves out the segments that cannot be verified: the segments of the fake control service are
 // not signed.
 test "path_segments_lookup verifies the segments with the TRCs of the network" {
-    const Topology = @import("topology.zig").Topology;
-    const network_trcs = @import("network_trcs.zig");
+    const Topology = @import("../topology.zig").Topology;
+    const network_trcs = @import("../network_trcs.zig");
     var response = try pbResponse(3, 1);
     defer response.deinit(gpa);
     var s = try server.Server.start(.{ .status = 0, .message = response.items }, 1);
@@ -455,12 +445,12 @@ test "path_segments_lookup verifies the segments with the TRCs of the network" {
     );
     defer topo.release();
     topo.cs_addr = s.addr;
-    var net = @import("network.zig").Network.init(topo);
+    var net = @import("../network.zig").Network.init(topo);
     defer net.deinit();
     net.trcs = try network_trcs.TrcStore.create();
     try network_trcs.loadTrcs(net.trcs.?, "trcs");
 
-    const segments = try segment.pathSegmentsLookup(&net, ia("1-ff00:0:111"), ia("1-ff00:0:110"));
+    const segments = try control_service.pathSegmentsLookup(&net, ia("1-ff00:0:111"), ia("1-ff00:0:110"));
     defer path_segment.freeSegments(segments);
     try testing.expectEqual(@as(usize, 0), segments.len);
     server.freeCaptured(try s.finish());

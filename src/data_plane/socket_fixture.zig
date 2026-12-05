@@ -46,6 +46,7 @@ pub fn topologyWithBorderRouters(comptime routers: []const struct { ifid: u64, a
         .cs_addr = loopbackAddr(30252),
         .local_addr_family = .inet,
         .border_routers = brs,
+        .control_plane = &@import("../control_plane/control_service/control_service.zig").api,
     };
     return t;
 }

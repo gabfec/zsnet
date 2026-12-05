@@ -1,14 +1,16 @@
-//! Tests of the topology: the cmocka tests of csnet (tests/unit/control_plane/test_topology.c) and the ones of rsnet.
+//! Tests of the topology file: the cmocka tests of csnet
+//! (tests/unit/control_plane/control_service/test_topology_file.c) and the ones of rsnet.
 //! The topology files are the ones of tests/testdata, the working directory of the test run.
 
 const std = @import("std");
-const sys = @import("../sys.zig");
-const Error = @import("../error.zig").Error;
-const Ia = @import("../ia.zig").Ia;
-const addr_mod = @import("../addr.zig");
+const sys = @import("../../sys.zig");
+const Error = @import("../../error.zig").Error;
+const Ia = @import("../../ia.zig").Ia;
+const addr_mod = @import("../../addr.zig");
 const AddrFamily = addr_mod.AddrFamily;
 const SocketAddr = addr_mod.SocketAddr;
-const topology = @import("topology.zig");
+const topology = @import("../topology.zig");
+const topology_file = @import("topology_file.zig");
 const Topology = topology.Topology;
 
 const testing = std.testing;
@@ -125,12 +127,12 @@ test "topology_missing_interfaces_is_rejected" {
 // ---- the tests of rsnet and of the library
 
 test "parse_address_variants" {
-    try testing.expect((try topology.parseAddress("10.0.0.1:80")).eql(v4(10, 0, 0, 1, 80)));
-    const v6 = try topology.parseAddress("[::1]:80");
+    try testing.expect((try topology_file.parseAddress("10.0.0.1:80")).eql(v4(10, 0, 0, 1, 80)));
+    const v6 = try topology_file.parseAddress("[::1]:80");
     try testing.expect(v6.ip == .v6);
     try testing.expectEqual(@as(u16, 80), v6.port);
     for ([_][]const u8{ "", "10.0.0.1", "10.0.0.1:", "10.0.0.1:99999", "[::1:80", "::1:80", "a.b.c.d:80", "[10.0.0.1]:80", "[::1]x:80" }) |invalid| {
-        testing.expectError(error.TopologyInvalid, topology.parseAddress(invalid)) catch |e| {
+        testing.expectError(error.TopologyInvalid, topology_file.parseAddress(invalid)) catch |e| {
             std.debug.print("accepted: {s}\n", .{invalid});
             return e;
         };
@@ -236,7 +238,7 @@ test "topology: reference counting" {
     const topo = try Topology.fromJson(
         \\{"isd_as": "1-ff00:0:1", "control_service": {"cs": {"addr": "10.0.0.1:1"}}, "border_routers": {}}
     );
-    const Network = @import("network.zig").Network;
+    const Network = @import("../network.zig").Network;
     var net = Network.init(topo);
     try testing.expectEqual(@as(usize, 2), topo.refs);
     // the topology may be released before the network

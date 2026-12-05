@@ -21,9 +21,7 @@ const Error = @import("../error.zig").Error;
 const Ia = @import("../ia.zig").Ia;
 const Network = @import("network.zig").Network;
 const Topology = @import("topology.zig").Topology;
-const grpc = @import("grpc.zig");
-const proto = @import("proto.zig");
-const pb = @import("protobuf.zig");
+const control_plane = @import("control_plane.zig");
 const der = @import("pki/der.zig");
 const Trc = @import("pki/trc.zig").Trc;
 const CertChain = @import("pki/cert_chain.zig").CertChain;
@@ -165,65 +163,16 @@ pub fn verifyChain(net: *const Network, chain: *const CertChain, now: i64) Error
     return store.verifyChain(chain, now);
 }
 
-/// Fetches the certificate chains of an AS with a subject key ID from the control service, and returns the first one
-/// that the network verifies at a time. `error.CertChainUnverified` if none of them can be verified.
-pub fn fetchChain(net: *const Network, ia: Ia, subject_key_id: []const u8, now: i64) Error!CertChain {
-    var request: std.ArrayList(u8) = .empty;
-    defer request.deinit(gpa);
-    try proto.encodeChainsRequest(&request, ia.raw(), subject_key_id, now);
-
-    var response = try grpc.unaryCall(net.topology.cs_addr, proto.CHAINS_PATH, request.items);
-    defer response.deinit();
-    if (response.status != 0) return grpcStatusToError(response.status);
-
-    var r = pb.Reader.init(response.message);
-    while (try r.next()) |f| {
-        if (f.number != 1) continue;
-        const pb_chain = try proto.Chain.decode(try pb.Reader.expectBytes(f));
-        var chain = CertChain.parse(pb_chain.as_cert, pb_chain.ca_cert) catch |e| {
-            if (e == error.OutOfMemory) return e;
-            continue;
-        };
-        if (chain.ia == ia and std.mem.eql(u8, chain.as.subject_key_id, subject_key_id)) {
-            if (verifyChain(net, &chain, now)) return chain else |e| {
-                chain.deinit();
-                if (e == error.OutOfMemory) return e;
-                continue;
-            }
-        }
-        chain.deinit();
-    }
-    return error.CertChainUnverified;
-}
-
-/// The error for a gRPC status code that is not 0. The status code is null if the server did not send one.
-pub fn grpcStatusToError(status: ?i32) Error {
-    return if (status == null) error.ControlServiceRequestFail else error.ControlServiceError;
-}
-
-// Fetches a TRC from the control service
-fn fetchTrc(topology: *const Topology, isd: u16, base: u64, serial: u64) Error!Trc {
-    var request: std.ArrayList(u8) = .empty;
-    defer request.deinit(gpa);
-    try proto.encodeTrcRequest(&request, isd, base, serial);
-
-    var response = try grpc.unaryCall(topology.cs_addr, proto.TRC_PATH, request.items);
-    defer response.deinit();
-    if (response.status != 0) return grpcStatusToError(response.status);
-
-    // The control service answers with an empty TRC if it does not have the TRC
-    const encoded = proto.trcOfResponse(response.message) catch return error.ControlServiceResponseInvalid;
-    if (encoded.len == 0) return error.TrcInvalid;
-    var trc = try Trc.parse(encoded);
-    if (trc.isd != isd or trc.base != base or trc.serial != serial) {
-        trc.deinit();
-        return error.TrcInvalid;
-    }
-    return trc;
+/// Verifies a certificate chain that the control plane returned for a request: it must be the chain of an AS with a
+/// subject key ID, and the network must verify it at a time, see `verifyChain`. `error.CertChainUnverified` if it is
+/// not the requested chain or cannot be verified.
+pub fn verifyRequestedChain(net: *const Network, chain: *const CertChain, ia: Ia, subject_key_id: []const u8, now: i64) Error!void {
+    if (chain.ia != ia or !std.mem.eql(u8, chain.as.subject_key_id, subject_key_id)) return error.CertChainUnverified;
+    return verifyChain(net, chain, now);
 }
 
 /// Updates the TRCs of an ISD up to a TRC, as far as the network does not have it: fetches the TRCs after the latest TRC
-/// of the ISD from the control service, and adds each that is valid at a time and an update of the TRC before it.
+/// of the ISD from the control plane, and adds each that is valid at a time and an update of the TRC before it.
 /// `error.TrcInvalid` if a TRC is not such an update, also if the network has no TRC of the ISD with the same base
 /// number.
 pub fn updateTrcs(net: *const Network, isd: u16, base: u64, serial: u64, now: i64) Error!void {
@@ -234,7 +183,11 @@ pub fn updateTrcs(net: *const Network, isd: u16, base: u64, serial: u64, now: i6
 
     var next_serial = latest.serial + 1;
     while (next_serial <= serial) : (next_serial += 1) {
-        var trc = try fetchTrc(net.topology, isd, base, next_serial);
+        var trc = try control_plane.fetchTrc(net, isd, base, next_serial);
+        if (trc.isd != isd or trc.base != base or trc.serial != next_serial) {
+            trc.deinit();
+            return error.TrcInvalid;
+        }
         // A TRC that is not valid yet cannot have signed anything
         if (now < trc.not_before) {
             trc.deinit();

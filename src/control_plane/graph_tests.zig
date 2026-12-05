@@ -51,6 +51,7 @@ fn makeTopology(local_ia: Ia, ifids: []const IfId) !*Topology {
         .cs_addr = zero_addr,
         .local_addr_family = .inet,
         .border_routers = routers,
+        .control_plane = &@import("control_service/control_service.zig").api,
     };
     return topology;
 }

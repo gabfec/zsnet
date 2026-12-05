@@ -271,6 +271,20 @@ src/data_plane/socket.zig               sets the checksum when sending (the SCMP
 src/data_plane/packet.zig               deserialize rejects a header version other than 0
 ```
 
+## The APIs of the control plane
+
+```
+src/control_plane/control_plane.zig     ControlPlane: the requests of a network (segments, chains, TRCs), which the
+                                        topology makes with an API of the control plane (csnet: control_plane.h)
+src/control_plane/control_service/      the control service: control_service.zig (gRPC requests, split of the
+                                        segment lookup, core check), topology_file.zig (topology.json)
+src/control_plane/segment.zig           the segments of a response: conversion and verification against the TRCs
+```
+
+A `Topology` has `control_plane: *const ControlPlane`; only the function that creates it (`Topology.fromFile`) refers
+to the API, so a program contains only the APIs that it uses. The gRPC stack (`grpc`, `http2`, `hpack`, `huffman`,
+`inflate`) stays in `src/control_plane/` (csnet moved its HTTP/2 client into `control_service/`).
+
 ## The Zig API
 
 `src/root.zig` is the root of two things: the static library `libscion.a` (its `comptime` block references the

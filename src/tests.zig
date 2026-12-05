@@ -68,6 +68,9 @@ pub fn referenceAll() void {
     refAll(@import("data_plane/path_cache.zig"));
     refAll(@import("control_plane/path_metadata.zig"));
     refAll(@import("control_plane/topology.zig"));
+    refAll(@import("control_plane/control_plane.zig"));
+    refAll(@import("control_plane/control_service/control_service.zig"));
+    refAll(@import("control_plane/control_service/topology_file.zig"));
     refAll(@import("control_plane/network.zig"));
     refAll(@import("control_plane/network_trcs.zig"));
     refAll(@import("control_plane/pki/der.zig"));

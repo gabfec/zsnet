@@ -22,20 +22,13 @@ const Ia = @import("../ia.zig").Ia;
 const Network = @import("network.zig").Network;
 const PathCollection = @import("../common/path_collection.zig").PathCollection;
 const Path = @import("../data_plane/path.zig").Path;
-const PathSegment = @import("../common/path_segment.zig").PathSegment;
-const freeSegments = @import("../common/path_segment.zig").freeSegments;
-const segment = @import("segment.zig");
+const control_plane = @import("control_plane.zig");
 const graph = @import("graph.zig");
 
 /// `SCION_FETCH_OPT_DEBUG`
 pub const FETCH_OPT_DEBUG: u32 = 1;
 
-fn lookupPair(network: *const Network, pair: ?segment.SplitSegments.Pair) Error![]PathSegment {
-    const p = pair orelse return &.{};
-    return segment.pathSegmentsLookup(network, p.src, p.dst);
-}
-
-/// Fetches the paths to `dst`: the segments are looked up at the control service of the local AS and combined to paths.
+/// Fetches the paths to `dst`: the segments are looked up at the control plane of the local AS and combined to paths.
 /// `error.NoPaths` if there is none; a destination in the local AS gives one empty path.
 pub fn fetch(network: *const Network, dst: Ia, opt: u32) Error!PathCollection {
     const topology = network.topology;
@@ -49,17 +42,10 @@ pub fn fetch(network: *const Network, dst: Ia, opt: u32) Error!PathCollection {
         return collection;
     }
 
-    const dst_is_core = try segment.dstCoreCheck(topology, src, dst);
-    const split = try segment.splitSegments(src, topology.local_core, dst, dst_is_core);
+    var segments = try control_plane.fetchSegments(network, src, dst);
+    defer segments.deinit();
 
-    const ups = try lookupPair(network, split.up);
-    defer freeSegments(ups);
-    const cores = try lookupPair(network, split.core);
-    defer freeSegments(cores);
-    const downs = try lookupPair(network, split.down);
-    defer freeSegments(downs);
-
-    const paths = try graph.buildPaths(src, dst, topology, ups, cores, downs, opt);
+    const paths = try graph.buildPaths(src, dst, topology, segments.ups, segments.cores, segments.downs, opt);
     collection.deinit();
     collection = try PathCollection.fromPaths(paths);
     return collection;
