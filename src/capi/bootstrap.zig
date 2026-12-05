@@ -14,7 +14,7 @@
 
 //! C API: the bootstrapper. Owner: NET. Not built on the ESP32 (see root.zig).
 //!
-//! Exports (include/scion/scion.h): scion_bootstrap
+//! Exports (include/scion/scion_topology.h): scion_bootstrap
 
 const std = @import("std");
 const sys = @import("../sys.zig");

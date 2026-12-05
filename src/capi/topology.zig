@@ -14,7 +14,7 @@
 
 //! C API: the topology. Owner: NET.
 //!
-//! Exports (include/scion/scion.h): scion_topology_from_file, scion_topology_get_local_ia, scion_topology_free
+//! Exports (include/scion/scion_topology.h): scion_topology_from_file, scion_topology_get_local_ia, scion_topology_free
 //!
 //! `struct scion_topology *` is a `*Topology` (reference counted: `scion_topology_free` is `release`).
 

@@ -6,3 +6,4 @@
 #include <scion/scion_scmp.h>
 #include <scion/scion_selector.h>
 #include <scion/scion_timestamp.h>
+#include <scion/scion_topology.h>
