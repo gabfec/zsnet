@@ -54,6 +54,12 @@ pub const AF_UNSPEC = backend.AF_UNSPEC;
 pub const AF_UNIX = backend.AF_UNIX;
 /// Whether the platform has Unix sockets (not lwIP).
 pub const has_unix_sockets = backend.has_unix_sockets;
+
+comptime {
+    // The address of a Unix socket is stored as a `HostAddr`. ESP-IDF has a sys/un.h whose address (110 bytes) does
+    // not fit the 28 bytes of lwIP's sockaddr_storage: `espidf.zig` has no Unix sockets.
+    if (has_unix_sockets) std.debug.assert(@sizeOf(sockaddr_un) <= @sizeOf(sockaddr_storage));
+}
 pub const SOCK_DGRAM = backend.SOCK_DGRAM;
 pub const SOCK_RAW = backend.SOCK_RAW;
 pub const SOCK_STREAM = backend.SOCK_STREAM;
