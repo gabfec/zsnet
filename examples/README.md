@@ -24,6 +24,11 @@ The following examples are available:
 - `paths.zig`: Shows how to fetch the available paths to a specific destination in the network. Run it with a directory
   of TRCs, e.g. `network/scion-testnet/topos/default/certs`, to verify the paths.
 
+- `endhost_api.zig`: Shows how to use the
+  [SCION endhost API](https://docs.scion.org/en/latest/dev/design/endhost-api.html) of the local AS instead of a
+  topology file (`zsnet.Topology.fromEndhostApi`): fetches the paths to an AS, e.g.
+  `endhost_api_example http://192.0.2.1:8080 2-ff00:0:222`. Requires an AS that offers the endhost API.
+
 - `choose_path.zig`: Shows how to send a packet over a specific path in the network. Requires a running
   `scripts/run-testserver.sh`.
 

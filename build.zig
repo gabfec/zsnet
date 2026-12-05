@@ -120,6 +120,7 @@ pub fn build(b: *std.Build) void {
 const examples = [_][]const u8{
     "bootstrapper",
     "choose_path",
+    "endhost_api",
     "features",
     "messages",
     "paths",
