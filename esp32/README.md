@@ -31,6 +31,13 @@ The library is built for the Zig target and CPU model that belong to the chip (`
 outside of the IDF: `zig build -Dtarget=riscv32-freestanding -Dcpu=esp32c6`. Flashing and monitoring work as described
 in the csnet README.
 
+## The API of the Control Plane
+
+The example uses the control service with the topology file of the SPIFFS partition. To use the endhost API instead,
+enable it in `idf.py menuconfig` under csnet example (`CONFIG_CSNET_ENDHOST_API`) and set its URL
+(`CONFIG_CSNET_ENDHOST_API_URL`, `http://<host>[:<port>][/<prefix>]`: lwIP has no Unix sockets). The firmware then
+contains only the endhost API. The QUIC example reads the topology file.
+
 ## The Zig Firmware
 
 `CMakeLists.txt` sets the build property `SCION_ZIG_APP` to `main/main.zig`. The component `scion` then builds

@@ -25,6 +25,11 @@ pub fn enabled(comptime name: []const u8) bool {
     return @hasDecl(sdkconfig, name) and @field(sdkconfig, name);
 }
 
+/// The value of the string option CONFIG_<name>, or "" if it is not set.
+pub fn string(comptime name: []const u8) []const u8 {
+    return if (@hasDecl(sdkconfig, name)) @field(sdkconfig, name) else "";
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // esp_err.h
 

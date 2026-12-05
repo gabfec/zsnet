@@ -30,6 +30,11 @@ pub const panic = zsnet.panic;
 
 const BLINK_GPIO = 48;
 const TOPOLOGY_PATH = "/spiffs/topology.json";
+// The example creates its topology with the endhost API if the csnet example menu enables it
+// (CONFIG_CSNET_ENDHOST_API), or else from the topology file. Only the call that is made is compiled, so the firmware
+// contains only one API of the control plane.
+const USE_ENDHOST_API = idf.enabled("CSNET_ENDHOST_API");
+const ENDHOST_API_URL = idf.string("CSNET_ENDHOST_API_URL");
 
 var led_strip: idf.led_strip_handle_t = undefined;
 
@@ -84,7 +89,11 @@ fn exampleTask(_: ?*anyopaque) callconv(.c) void {
 fn udpExample() void {
     const local_ip = localIp();
 
-    const topology = zsnet.Topology.fromFile(TOPOLOGY_PATH) catch |err| {
+    const topology_result = if (USE_ENDHOST_API)
+        zsnet.Topology.fromEndhostApi(ENDHOST_API_URL, null)
+    else
+        zsnet.Topology.fromFile(TOPOLOGY_PATH);
+    const topology = topology_result catch |err| {
         zsnet.print("ERROR: Topology init failed with error code: {d}\n", .{zsnet.errorCode(err)});
         return;
     };
