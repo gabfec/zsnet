@@ -167,15 +167,28 @@ fn unixAddress(path: []const u8) Error!sys.HostAddr {
     }
 }
 
-/// Parses an address of the form `<host>:<port>`, where the host is an IPv4 address or an IPv6 address in brackets.
-/// If names are allowed, the host may also be a name, and the port may be left out to use a default port.
-/// `error.AddrInvalid` if the address is invalid, and `error.ControlServiceConnectFail` if the name has no address or
-/// cannot be looked up.
+// Parses a port of 1 to 5 digits, from 1 to 65535
+fn parsePort(text: []const u8) ?u16 {
+    if (text.len == 0 or text.len > "65535".len) return null;
+    var value: u32 = 0;
+    for (text) |c| {
+        if (c < '0' or c > '9') return null;
+        value = value * 10 + (c - '0');
+    }
+    if (value == 0 or value > std.math.maxInt(u16)) return null;
+    return @intCast(value);
+}
+
+/// Parses an address of the form `<host>:<port>`, where the host is an IPv4 address or an IPv6 address in brackets,
+/// and the port has 1 to 5 digits, from 1 to 65535. If names are allowed, the host may also be a name, and the port
+/// may be left out to use a default port. `error.AddrInvalid` if the address is invalid, and
+/// `error.ControlServiceConnectFail` if the name has no address or cannot be looked up.
 pub fn parseAddress(str: []const u8, allow_names: bool, default_port: u16) Error!sys.HostAddr {
-    // The host is either in brackets, or ends at the last colon
+    // The host is either an IPv6 address in brackets, or ends at the colon before the port
     var host = str;
     var port: ?[]const u8 = null;
-    if (str.len > 0 and str[0] == '[') {
+    const bracketed = str.len > 0 and str[0] == '[';
+    if (bracketed) {
         const end = std.mem.indexOfScalar(u8, str, ']') orelse return error.AddrInvalid;
         host = str[1..end];
         const rest = str[end + 1 ..];
@@ -183,26 +196,27 @@ pub fn parseAddress(str: []const u8, allow_names: bool, default_port: u16) Error
             if (rest[0] != ':') return error.AddrInvalid;
             port = rest[1..];
         }
-    } else if (std.mem.lastIndexOfScalar(u8, str, ':')) |colon| {
+    } else if (std.mem.indexOfScalar(u8, str, ':')) |colon| {
+        // An IPv6 address without brackets has several colons, and is not valid, as its port is ambiguous
         host = str[0..colon];
         port = str[colon + 1 ..];
     }
 
-    if (host.len == 0 or host.len > MAX_HOST_LEN) return error.AddrInvalid;
-    if (port == null and !allow_names) return error.AddrInvalid;
     var port_value: u16 = default_port;
     if (port) |p| {
-        if (p.len == 0 or p.len > 5) return error.AddrInvalid;
-        port_value = std.fmt.parseInt(u16, p, 10) catch return error.AddrInvalid;
-    }
+        port_value = parsePort(p) orelse return error.AddrInvalid;
+    } else if (!allow_names) return error.AddrInvalid;
+    if (host.len == 0 or host.len > MAX_HOST_LEN) return error.AddrInvalid;
 
     var host_z: [MAX_HOST_LEN + 1]u8 = undefined;
     @memcpy(host_z[0..host.len], host);
     host_z[host.len] = 0;
+    // A host in brackets is an IPv6 address, and a host that is not a name is an IPv4 address
+    const numeric_host = bracketed or !allow_names;
+    const family = if (bracketed) sys.AF_INET6 else if (allow_names) sys.AF_UNSPEC else sys.AF_INET;
     var addrs: std.ArrayList(sys.HostAddr) = .empty;
     defer addrs.deinit(gpa);
-    const numeric_host = !allow_names;
-    if (try sys.lookupHost(host_z[0..host.len :0], port_value, sys.AF_UNSPEC, numeric_host, &addrs) != null) {
+    if (try sys.lookupHost(host_z[0..host.len :0], port_value, family, numeric_host, &addrs) != null) {
         return lookupError(numeric_host);
     }
     if (addrs.items.len == 0) return error.AddrInvalid;

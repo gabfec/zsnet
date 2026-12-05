@@ -75,6 +75,25 @@ test "parse_router_addresses" {
     try testing.expectError(error.AddrInvalid, connectrpc.parseAddress("192.0.2.1", false, 0));
 }
 
+// A port has 1 to 5 digits, and an IPv6 address is in brackets, an IPv4 address not
+test "parse_invalid_router_addresses" {
+    const invalid = [_][]const u8{ "192.0.2.1:0", "192.0.2.1:-0", "192.0.2.1:+80", "192.0.2.1: 80", "192.0.2.1:80 ",
+        "192.0.2.1:65536", "192.0.2.1:000080", "192.0.2.1:", "[192.0.2.1]:80", "::1:80", "2001:db8::1:30042",
+        "[2001:db8::1]", "[2001:db8::1]:", "[2001:db8::1]x80", "[2001:db8::1]:0" };
+    for (invalid) |address| {
+        testing.expectError(error.AddrInvalid, connectrpc.parseAddress(address, false, 0)) catch |e| {
+            std.debug.print("{s}\n", .{address});
+            return e;
+        };
+    }
+    try testing.expectEqual(@as(u16, 65535), (try ipOf(try connectrpc.parseAddress("192.0.2.1:65535", false, 0))).port);
+    try testing.expectEqual(@as(u16, 80), (try ipOf(try connectrpc.parseAddress("192.0.2.1:0080", false, 0))).port);
+
+    try testing.expectError(error.AddrInvalid, Server.init("http://10.0.0.1:0"));
+    try testing.expectError(error.AddrInvalid, Server.init("http://::1"));
+    try testing.expectError(error.AddrInvalid, Server.init("http://[10.0.0.1]:80"));
+}
+
 // Calls the procedure on a mock server that answers with a response, and checks the result
 fn expectCall(response: ?[]const u8, unix_socket: bool, expected: Error![]const u8) !void {
     const request = [_]u8{ 0x08, 0x01 };
