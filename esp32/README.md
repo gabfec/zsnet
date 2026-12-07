@@ -35,8 +35,10 @@ in the csnet README.
 
 The example uses the control service with the topology file of the SPIFFS partition. To use the endhost API instead,
 enable it in `idf.py menuconfig` under csnet example (`CONFIG_CSNET_ENDHOST_API`) and set its URL
-(`CONFIG_CSNET_ENDHOST_API_URL`, `http://<host>[:<port>][/<prefix>]`: lwIP has no Unix sockets). The firmware then
-contains only the endhost API. The QUIC example reads the topology file.
+(`CONFIG_CSNET_ENDHOST_API_URL`, `https://` or `http://<host>[:<port>][/<prefix>]`). The
+firmware then contains only the endhost API. An https URL verifies the endhost API with the certificate bundle of
+ESP-IDF (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE`, set in `sdkconfig.defaults`), with the mbedTLS of ESP-IDF that the
+component `components/scion_tls` calls for the Zig library. The QUIC example reads the topology file.
 
 ## The Zig Firmware
 

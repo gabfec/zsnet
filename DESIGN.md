@@ -283,14 +283,18 @@ src/control_plane/endhost/              the endhost API: connectrpc.zig (unary C
                                         socket with timeouts, URLs, host lookup), endhost_api.zig (the requests),
                                         topology_api.zig (Topology.fromEndhostApi), proto.zig (its messages),
                                         mock_server.zig (the mock endhost API of the tests, forked)
-src/sys.zig                             lookupHost (getaddrinfo of the C library, lwip_getaddrinfo on the ESP32),
-                                        AF_UNIX/sockaddr_un (has_unix_sockets: not on the ESP32)
+src/control_plane/endhost/tls.zig      https: std.crypto.tls.Client on the socket of a call (a std.Io.Reader/Writer on
+                                        it, with its timeouts), the CA bundle of a PEM file or of the system; on the
+                                        ESP32 mbedTLS of ESP-IDF through esp32/components/scion_tls (sys.idf_tls)
+src/control_plane/endhost/mock_tls.zig  the TLS 1.3 server of the mock endhost API (tests only)
+src/sys.zig                             lookupHost (getaddrinfo of the C library, lwip_getaddrinfo on the ESP32)
 ```
 
 A `Topology` has `control_plane: *const ControlPlane`; only the function that creates it (`Topology.fromFile`,
-`Topology.fromEndhostApi`) refers to the API, so a program contains only the APIs that it uses. The gRPC stack (`grpc`,
-`http2`, `hpack`, `huffman`, `inflate`) stays in `src/control_plane/` (csnet moved its HTTP/2 client into
-`control_service/`).
+`Topology.fromEndhostApi`) refers to the API, so a program contains only the APIs that it uses (the ESP32 firmware with
+`CONFIG_CSNET_ENDHOST_API` has no gRPC and no file access). The gRPC stack (`grpc`, `http2`, `hpack`, `huffman`,
+`inflate`) stays in `src/control_plane/` (csnet moved its HTTP/2 client into `control_service/`). The unit tests print
+to the standard error (sys/posix.zig `putStdout`): their standard output is the pipe of the test runner.
 
 ## The Zig API
 

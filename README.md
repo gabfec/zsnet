@@ -66,10 +66,15 @@ The function that creates the topology of the local AS chooses the API of the co
   that `scion_bootstrap()` can fetch.
 - `scion_topology_from_endhost_api()` (`Topology.fromEndhostApi`) uses the
   [SCION endhost API](https://docs.scion.org/en/latest/dev/design/endhost-api.html), which tells the library the
-  routers of the AS, with its URL, `http://<host>[:<port>][/<prefix>]` or `unix:<path>` (not on the ESP32). The library
-  does not use TLS, so the endhost API must be reached over a trusted network or a Unix socket.
+  routers of the AS, with its URL, `https://<host>[:<port>][/<prefix>]` or `http://<host>[:<port>][/<prefix>]`. Over
+  https, the library verifies the certificate of the endhost API with the CA certificates of the system
+  (`SSL_CERT_FILE`, or the CA bundle of the system; the certificate bundle of ESP-IDF on the ESP32), or with those of a
+  PEM file with `scion_topology_from_endhost_api_with_ca()` (`Topology.fromEndhostApiWithCa`). Plain http does not
+  authenticate the endhost API, which must then be reached over a trusted network, such as the loopback interface of
+  the host.
 
-Only these functions refer to the code of their API, so a program contains only the APIs that it uses.
+Only these functions refer to the code of their API, so a program contains only the APIs that it uses: one with only
+the topology file does not contain the endhost API and its TLS.
 
 ## Differences to csnet
 
@@ -89,8 +94,14 @@ Only these functions refer to the code of their API, so a program contains only 
   CMake target `scion_quic` exists as in csnet.
 - The endhost API (`scion_topology_from_endhost_api`) connects a blocking socket whose sends and receives time out after
   10 s, and looks up names with `getaddrinfo` of the C library (`lwip_getaddrinfo` on the ESP32), like csnet; a numeric
-  host is parsed by `getaddrinfo` too. Unix sockets (`unix:<path>`) are not available on the ESP32
-  (`error.NotSupported`, as in csnet).
+  host is parsed by `getaddrinfo` too.
+- https to the endhost API uses `std.crypto.tls.Client` on Linux and macOS (csnet: mbedTLS): TLS 1.3, and TLS 1.2 with
+  RSA certificates only (std offers only the ECDHE_RSA suites of TLS 1.2, mbedTLS also ECDHE_ECDSA), TLS 1.3 with ECDSA,
+  RSA or Ed25519 certificates; host names and IP addresses are checked against the SAN. The client expects the
+  change_cipher_spec of the TLS 1.3 middlebox compatibility mode, which common servers send; a TLS 1.3 server without it
+  fails the handshake. Certificates of a CA file that it cannot parse are left out, expired ones are not trust anchors.
+  On the ESP32, the library calls the mbedTLS of ESP-IDF with its certificate bundle, like csnet, through
+  `esp32/components/scion_tls`.
 - The examples are Zig programs on the Zig API (csnet's are C programs on the C API), with the same arguments and
   output (where a message names a function, it is the Zig one); `zig build examples` builds them instead of CMake.
 - The ESP32 firmware (`esp32/main`) is a Zig program on the Zig API as well, compiled with the library for the chip
