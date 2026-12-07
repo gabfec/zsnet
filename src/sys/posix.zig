@@ -258,6 +258,13 @@ pub fn freeRaw(ptr: ?*anyopaque) void {
 /// Writes a NUL terminated string to the standard output with the stdio of the C library, so that the output stays in
 /// order with what the C programs print with printf.
 pub fn putStdout(s: [*:0]const u8) void {
+    // The standard output of the unit tests is the pipe of the test runner to `zig build`: what the library prints
+    // there at the exit of the tests can break their protocol (`run test` fails with a cut message)
+    if (builtin.is_test) {
+        const text = std.mem.span(s);
+        _ = write(2, text.ptr, text.len);
+        return;
+    }
     _ = printf("%s", s);
 }
 /// Writes to the standard error (unbuffered, like stderr).
