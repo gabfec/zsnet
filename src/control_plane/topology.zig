@@ -71,15 +71,31 @@ pub const Topology = struct {
 
     /// Creates a topology with the endhost API of the local AS
     /// (https://docs.scion.org/en/latest/dev/design/endhost-api.html), which tells the topology the routers of the AS,
-    /// and whose networks use it as the API of the control plane. `url` is `http://<host>[:<port>][/<prefix>]`, where
-    /// the host is an IPv4 address, an IPv6 address in brackets or a name, or `unix:<path>` for a Unix socket (not on
-    /// the ESP32). `ia` is the local AS, or null if the endhost API serves only one AS. `error.NotSupported` for an
-    /// https URL, `error.AddrInvalid` for another invalid URL, `error.ControlServiceConnectFail` if the name of the host
-    /// has no address, cannot be looked up (for example without a DNS server), or the endhost API cannot be reached,
-    /// `error.TopologyInvalid` if the endhost API does not serve the AS, or serves several ASes and `ia` is null. The library does not use TLS: reach the endhost API over a
-    /// trusted network or a Unix socket. Returns a topology with one reference.
+    /// and whose networks use it as the API of the control plane. `url` is `https://<host>[:<port>][/<prefix>]` (port
+    /// 443 by default) or `http://<host>[:<port>][/<prefix>]` (port 80 by default), where the host is an IPv4 address,
+    /// an IPv6 address in brackets or a name. `ia` is the local AS, or null if the endhost API serves only one AS. With an https URL, the library uses TLS 1.2 or 1.3 and verifies
+    /// that the certificate of the endhost API is valid for the host of the URL with the CA certificates of the
+    /// system: the PEM file of SSL_CERT_FILE if it is set, or else the first bundle of the system that exists (such as
+    /// /etc/ssl/certs/ca-certificates.crt or /etc/ssl/cert.pem), on the ESP32 the certificate bundle of ESP-IDF
+    /// (CONFIG_MBEDTLS_CERTIFICATE_BUNDLE, else `error.NotSupported`); see `fromEndhostApiWithCa` for other CA
+    /// certificates. An http URL does not authenticate the endhost API, which must then be reached over a trusted
+    /// network, such as the loopback interface of the host.
+    ///
+    /// `error.AddrInvalid` for an invalid URL, `error.ControlServiceConnectFail` if the name of the host has no address,
+    /// cannot be looked up, or the endhost API cannot be reached, or if the TLS handshake fails (for example as the
+    /// certificate cannot be verified), `error.FileNotFound` if the CA certificates of the system cannot be read,
+    /// `error.TopologyInvalid` if the endhost API does not serve the AS, or serves several ASes and `ia` is null.
+    /// Returns a topology with one reference.
     pub fn fromEndhostApi(url: []const u8, ia: ?Ia) Error!*Topology {
-        return topology_api.fromEndhostApi(url, ia);
+        return topology_api.fromEndhostApi(url, ia, null);
+    }
+
+    /// Like `fromEndhostApi`, but verifies the certificate of an https endhost API with the CA certificates of the PEM
+    /// file `ca_file` instead of those of the system (null for those of the system), for example with the CA of a
+    /// private PKI. The file is read once and not used for an http URL. Also `error.FileNotFound` if
+    /// it cannot be read, and `error.TlsSetupFail` if it has no valid certificate.
+    pub fn fromEndhostApiWithCa(url: []const u8, ia: ?Ia, ca_file: ?[]const u8) Error!*Topology {
+        return topology_api.fromEndhostApi(url, ia, ca_file);
     }
 
     /// Adds a reference and returns the topology.

@@ -24,8 +24,7 @@ pub const sockaddr = c.sockaddr;
 pub const sockaddr_in = c.sockaddr.in;
 pub const sockaddr_in6 = c.sockaddr.in6;
 pub const sockaddr_storage = c.sockaddr.storage;
-/// The address of a Unix socket (`path` is NUL terminated).
-pub const sockaddr_un = c.sockaddr.un;
+
 pub const addrinfo = c.addrinfo;
 /// Whether the socket addresses start with a length byte (the BSD family).
 pub const sockaddr_has_len = is_darwin;
@@ -44,10 +43,7 @@ pub const time_t = c.time_t;
 
 pub const AF_INET: c_int = c.AF.INET;
 pub const AF_INET6: c_int = c.AF.INET6;
-pub const AF_UNIX: c_int = c.AF.UNIX;
 pub const AF_UNSPEC: c_int = c.AF.UNSPEC;
-/// Unix sockets (`AF_UNIX`, `sockaddr_un`).
-pub const has_unix_sockets = true;
 pub const SOCK_DGRAM: c_int = c.SOCK.DGRAM;
 pub const SOCK_RAW: c_int = c.SOCK.RAW;
 pub const SOCK_STREAM: c_int = c.SOCK.STREAM;
@@ -290,6 +286,11 @@ pub fn lookupStatus(code: c_int) enum { unknown_name, out_of_memory, failed } {
         .MEMORY => .out_of_memory,
         else => .failed,
     };
+}
+
+/// The value of an environment variable, or null.
+pub fn getenv(name: [*:0]const u8) ?[*:0]const u8 {
+    return c.getenv(name);
 }
 
 pub const has_dns = true;

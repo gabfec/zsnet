@@ -19,10 +19,12 @@
 const std = @import("std");
 const sys = @import("../../sys.zig");
 const Error = @import("../../error.zig").Error;
+const tls = @import("tls.zig");
 
 const gpa = sys.allocator;
 
 const HTTP_PORT = 80;
+const HTTPS_PORT = 443;
 const MAX_HOST_LEN = 255;
 /// The time after which a send or a receive on the socket of a call fails, and so does the call.
 pub const TIMEOUT_SECONDS = 10;
@@ -31,51 +33,72 @@ const MAX_RESPONSE_SIZE = 16 * 1024 * 1024;
 
 /// A server of unary ConnectRPC calls.
 pub const Server = struct {
-    /// The addresses of the host (TCP, or the address of a Unix socket), which a call tries in order, allocated with
-    /// `sys.allocator`.
+    /// The TCP addresses of the host, which a call tries in order, allocated with `sys.allocator`.
     addrs: []sys.HostAddr,
     /// The value of the Host header, allocated with `sys.allocator`.
     host: []u8,
     /// Prepended to the path of each procedure, without a trailing slash, allocated with `sys.allocator`.
     path_prefix: []u8,
+    /// The TLS configuration of an https URL, or null.
+    tls: ?*tls.Config = null,
+    /// The name or IP address that the certificate of an https server is verified for, allocated with
+    /// `sys.allocator`, or null.
+    tls_name: ?[]u8 = null,
 
-    /// Sets up a server from a URL of the form `http://<host>[:<port>][/<prefix>]` or `unix:<path>`. The host is an
-    /// IPv4 address, an IPv6 address in brackets, or a name, and the URL has no user information, query or fragment, and
-    /// no spaces or control characters. A name is looked up once for all its addresses. `error.NotSupported` for an https URL,
-    /// `error.AddrInvalid` for another invalid URL, and `error.ControlServiceConnectFail` if the name has no address or
-    /// cannot be looked up.
-    pub fn init(url: []const u8) Error!Server {
-        if (std.mem.startsWith(u8, url, "https://")) return error.NotSupported;
+    /// Sets up a server from a URL of the form `http://<host>[:<port>][/<prefix>]` or
+    /// `https://<host>[:<port>][/<prefix>]`. The host is an IPv4 address, an IPv6 address in brackets, or a name, and
+    /// the URL has no user information, query or fragment, and no spaces or control characters. A name
+    /// is looked up once for all its addresses. The calls to an https server use TLS 1.2 or 1.3, and verify the
+    /// certificate of the server for its host with the CA certificates of the PEM file `ca_file`, or of the system if
+    /// it is null, see `tls.Config.create`; the file is not used for other URLs. `error.AddrInvalid` for an invalid URL,
+    /// `error.ControlServiceConnectFail` if the name has no address or cannot be looked up, `error.FileNotFound` if the
+    /// CA certificates cannot be read, and `error.TlsSetupFail` if they are invalid.
+    pub fn init(url: []const u8, ca_file: ?[]const u8) Error!Server {
+        const is_https = std.mem.startsWith(u8, url, "https://");
 
-        if (std.mem.startsWith(u8, url, "unix:")) {
-            const addrs = try gpa.alloc(sys.HostAddr, 1);
-            errdefer gpa.free(addrs);
-            addrs[0] = try unixAddress(url["unix:".len..]);
-            const host = try gpa.dupe(u8, "localhost");
-            errdefer gpa.free(host);
-            return .{ .addrs = addrs, .host = host, .path_prefix = try gpa.dupe(u8, "") };
-        }
-
-        if (!std.mem.startsWith(u8, url, "http://")) return error.AddrInvalid;
-        const authority_and_path = url["http://".len..];
+        if (!is_https and !std.mem.startsWith(u8, url, "http://")) return error.AddrInvalid;
+        const authority_and_path = url[if (is_https) "https://".len else "http://".len ..];
         const slash = std.mem.indexOfScalar(u8, authority_and_path, '/');
         const authority = authority_and_path[0 .. slash orelse authority_and_path.len];
         if (!isValidUrlPart(authority, true) or (slash != null and !isValidUrlPart(authority_and_path[slash.?..], false))) {
             return error.AddrInvalid;
         }
-        var addr_list = try lookup(authority, true, HTTP_PORT);
+        var addr_list = try lookup(authority, true, if (is_https) HTTPS_PORT else HTTP_PORT);
         errdefer addr_list.deinit(gpa);
         const addrs = try addr_list.toOwnedSlice(gpa);
         errdefer gpa.free(addrs);
         const host = try gpa.dupe(u8, authority);
         errdefer gpa.free(host);
 
+        // The certificate of an https server is verified for the host of the URL, an IP address without its brackets
+        // or a name
+        var tls_name: ?[]u8 = null;
+        errdefer if (tls_name) |n| gpa.free(n);
+        var tls_config: ?*tls.Config = null;
+        errdefer if (tls_config) |c| c.destroy();
+        if (is_https) {
+            const name = if (authority[0] == '[')
+                authority[1..std.mem.indexOfScalar(u8, authority, ']').?]
+            else
+                authority[0 .. std.mem.indexOfScalar(u8, authority, ':') orelse authority.len];
+            tls_name = try gpa.dupe(u8, name);
+            tls_config = try tls.Config.create(ca_file);
+        }
+
         // The prefix of the paths, without a trailing slash
         const prefix = if (slash) |s| authority_and_path[s..] else "";
-        return .{ .addrs = addrs, .host = host, .path_prefix = try gpa.dupe(u8, std.mem.trimEnd(u8, prefix, "/")) };
+        return .{
+            .addrs = addrs,
+            .host = host,
+            .path_prefix = try gpa.dupe(u8, std.mem.trimEnd(u8, prefix, "/")),
+            .tls = tls_config,
+            .tls_name = tls_name,
+        };
     }
 
     pub fn deinit(self: *Server) void {
+        if (self.tls) |c| c.destroy();
+        if (self.tls_name) |n| gpa.free(n);
         gpa.free(self.addrs);
         gpa.free(self.host);
         gpa.free(self.path_prefix);
@@ -84,7 +107,8 @@ pub const Server = struct {
 
     /// Calls a procedure, for example "/scion.endhost.v1.UnderlayService/ListUnderlays", with a request message, at the
     /// first address of the server that accepts the connection. On success, returns the message of the response,
-    /// allocated with `sys.allocator`. `error.ControlServiceConnectFail` if no address accepts the connection.
+    /// allocated with `sys.allocator`. `error.ControlServiceConnectFail` if no address accepts the connection, or if the
+    /// TLS handshake with an https server fails, for example as its certificate cannot be verified.
     pub fn call(self: *const Server, procedure: []const u8, request: []const u8) Error![]u8 {
         var header: std.ArrayList(u8) = .empty;
         defer header.deinit(gpa);
@@ -98,10 +122,13 @@ pub const Server = struct {
 
         const fd = self.connect() orelse return error.ControlServiceConnectFail;
         defer _ = sys.closeFd(fd);
-        try sendAll(fd, header.items);
-        try sendAll(fd, request);
+        var transport: Transport = .{ .fd = fd };
+        if (self.tls) |config| transport.session = try tls.Session.create(config, fd, self.tls_name.?);
+        defer if (transport.session) |session| session.destroy();
+        try transport.writeAll(header.items);
+        try transport.writeAll(request);
 
-        return receiveResponse(fd);
+        return receiveResponse(&transport);
     }
 
     // Connects to the first address of the server that accepts the connection, and returns the socket, or null
@@ -125,28 +152,34 @@ pub const Server = struct {
     }
 };
 
-// Sends all of `data` on the socket of a call. `error.ControlServiceRequestFail` on a failure, or after the timeout of
-// the socket.
-fn sendAll(fd: c_int, data: []const u8) Error!void {
-    var rest = data;
-    while (rest.len > 0) {
-        const sent = sys.sendFd(fd, rest.ptr, rest.len, sys.MSG_NOSIGNAL);
-        if (sent < 0 and sys.errno() == sys.EINTR) continue;
-        if (sent <= 0) return error.ControlServiceRequestFail;
-        rest = rest[@intCast(sent)..];
-    }
-}
+// The connection of a call, over TLS if it has a session
+const Transport = struct {
+    fd: c_int,
+    session: ?*tls.Session = null,
 
-// Receives some bytes into `buf`, which is not empty: their number, 0 once the server has closed the connection.
-// `error.ControlServiceRequestFail` on a failure, or after the timeout of the socket.
-fn receive(fd: c_int, buf: []u8) Error!usize {
-    while (true) {
-        const received = sys.recvFd(fd, buf.ptr, buf.len, 0);
-        if (received < 0 and sys.errno() == sys.EINTR) continue;
-        if (received < 0) return error.ControlServiceRequestFail;
-        return @intCast(received);
+    fn writeAll(self: *Transport, data: []const u8) Error!void {
+        if (self.session) |session| return session.writeAll(data);
+        var rest = data;
+        while (rest.len > 0) {
+            const sent = sys.sendFd(self.fd, rest.ptr, rest.len, sys.MSG_NOSIGNAL);
+            if (sent < 0 and sys.errno() == sys.EINTR) continue;
+            if (sent <= 0) return error.ControlServiceRequestFail;
+            rest = rest[@intCast(sent)..];
+        }
     }
-}
+
+    // Receives some bytes into `buf`, which is not empty: their number, 0 once the server has closed the connection.
+    // `error.ControlServiceRequestFail` on a failure, or after the timeout of the socket.
+    fn read(self: *Transport, buf: []u8) Error!tls.Received {
+        if (self.session) |session| return session.read(buf);
+        while (true) {
+            const received = sys.recvFd(self.fd, buf.ptr, buf.len, 0);
+            if (received < 0 and sys.errno() == sys.EINTR) continue;
+            if (received < 0) return error.ControlServiceRequestFail;
+            return .{ .len = @intCast(received) };
+        }
+    }
+};
 
 // Whether a part of an http URL can be sent as it is, in the request line or the Host header: the library does not
 // support a query, a fragment or user information, and the characters of a URL are visible and not spaces
@@ -162,19 +195,6 @@ fn lookupError(numeric_host: bool) Error {
     return if (numeric_host) error.AddrInvalid else error.ControlServiceConnectFail;
 }
 
-// The address of a Unix socket, `error.NotSupported` where there are none
-fn unixAddress(path: []const u8) Error!sys.HostAddr {
-    if (comptime !sys.has_unix_sockets) {
-        return error.NotSupported;
-    } else {
-        var addr: sys.HostAddr = .{ .storage = std.mem.zeroes(sys.sockaddr_storage), .len = @sizeOf(sys.sockaddr_un) };
-        const un: *sys.sockaddr_un = @ptrCast(&addr.storage);
-        un.* = .{ .family = @intCast(sys.AF_UNIX), .path = @splat(0) };
-        if (path.len == 0 or path.len >= un.path.len) return error.AddrInvalid;
-        @memcpy(un.path[0..path.len], path);
-        return addr;
-    }
-}
 
 // Parses a port of 1 to 5 digits, from 1 to 65535
 fn parsePort(text: []const u8) ?u16 {
@@ -368,7 +388,7 @@ fn parseResponse(response: []u8, closed: bool) Error!?Body {
 
 // Receives a response until it is complete, which a server that keeps the connection open does not tell otherwise, and
 // returns its body, allocated with `sys.allocator`
-fn receiveResponse(fd: c_int) Error![]u8 {
+fn receiveResponse(transport: *Transport) Error![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(gpa);
     while (true) {
@@ -377,9 +397,13 @@ fn receiveResponse(fd: c_int) Error![]u8 {
         if (room == 0) return error.ControlServiceResponseInvalid;
         try buf.ensureUnusedCapacity(gpa, @min(room, INITIAL_RESPONSE_SIZE));
         const spare = buf.unusedCapacitySlice();
-        const received = try receive(fd, spare[0..@min(spare.len, room)]);
-        buf.items.len += received;
-        const body = try parseResponse(buf.items, received == 0) orelse continue;
+        const received = try transport.read(spare[0..@min(spare.len, room)]);
+        buf.items.len += received.len;
+        // A body that ends with the connection is not complete without close_notify over TLS
+        const body = try parseResponse(buf.items, received.len == 0 and !received.truncated) orelse {
+            if (received.truncated) return error.ControlServiceResponseInvalid;
+            continue;
+        };
         // The message moves to the start of the buffer
         std.mem.copyForwards(u8, buf.items[0..body.len], buf.items[body.start..][0..body.len]);
         buf.shrinkRetainingCapacity(body.len);

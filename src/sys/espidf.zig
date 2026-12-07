@@ -43,8 +43,7 @@ pub const sockaddr_storage = extern struct {
     data3: [3]u32,
 };
 pub const sockaddr_has_len = true;
-/// lwIP has no Unix sockets (see `has_unix_sockets`).
-pub const sockaddr_un = void;
+
 /// lwIP's <lwip/netdb.h>
 pub const addrinfo = extern struct {
     flags: c_int,
@@ -108,9 +107,6 @@ pub const timeval = extern struct {
 pub const AF_INET: c_int = 2;
 pub const AF_INET6: c_int = 10;
 pub const AF_UNSPEC: c_int = 0;
-/// lwIP has no Unix sockets: ESP-IDF has a sys/un.h, but its address does not fit the sockaddr_storage of lwIP.
-pub const AF_UNIX: c_int = 0;
-pub const has_unix_sockets = false;
 pub const SOCK_DGRAM: c_int = 2;
 pub const SOCK_RAW: c_int = 3;
 pub const SOCK_STREAM: c_int = 1;
@@ -350,6 +346,27 @@ pub fn lookupStatus(code: c_int) enum { unknown_name, out_of_memory, failed } {
         else => .failed,
     };
 }
+
+/// No environment on the ESP32.
+pub fn getenv(name: [*:0]const u8) ?[*:0]const u8 {
+    _ = name;
+    return null;
+}
+
+/// TLS with the mbedTLS of ESP-IDF and its certificate bundle, through esp32/components/scion_tls/scion_tls.c: the
+/// functions return 0 or more, or the negative codes of `TLS_WANT_READ` & co., or a negative SCION_ERR code.
+pub const idf_tls = struct {
+    pub const WANT_READ = -1001;
+    pub const WANT_WRITE = -1002;
+    pub const CLOSE_NOTIFY = -1003;
+    pub extern fn scion_tls_config_new(ca_pem: ?[*]const u8, ca_pem_len: usize, config: *?*anyopaque) c_int;
+    pub extern fn scion_tls_config_free(config: ?*anyopaque) void;
+    pub extern fn scion_tls_new(config: *anyopaque, fd: c_int, hostname: [*:0]const u8, ssl: *?*anyopaque) c_int;
+    pub extern fn scion_tls_handshake(ssl: *anyopaque) c_int;
+    pub extern fn scion_tls_write(ssl: *anyopaque, buf: [*]const u8, len: usize) c_int;
+    pub extern fn scion_tls_read(ssl: *anyopaque, buf: [*]u8, len: usize) c_int;
+    pub extern fn scion_tls_free(ssl: ?*anyopaque) void;
+};
 
 /// No resolver for DNS records on the ESP32 (the bootstrapper is not built there); `getaddrinfoRaw` looks up hosts.
 pub const has_dns = false;

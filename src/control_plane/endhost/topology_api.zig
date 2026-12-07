@@ -106,13 +106,14 @@ fn fetchTopology(server: *const connectrpc.Server, ia: ?Ia) Error!*Topology {
     return topologyFromUnderlays(response, ia, server.addrs[0].family());
 }
 
-/// Creates a topology with the endhost API at `url` (`http://<host>[:<port>][/<prefix>]` or `unix:<path>`), which
+/// Creates a topology with the endhost API at `url` (`https://` or `http://<host>[:<port>][/<prefix>]`), which
 /// tells the topology the routers of the local AS `ia` (null if the endhost API serves only one AS), and whose networks
-/// use it as the API of the control plane. See `Topology.fromEndhostApi`.
-pub fn fromEndhostApi(url: []const u8, ia: ?Ia) Error!*Topology {
+/// use it as the API of the control plane. An https endhost API is verified with the CA certificates of the PEM file
+/// `ca_file`, or of the system if it is null. See `Topology.fromEndhostApiWithCa`.
+pub fn fromEndhostApi(url: []const u8, ia: ?Ia, ca_file: ?[]const u8) Error!*Topology {
     // The IA 0 is no IA, as in the C API
     const local_ia = if (ia) |i| (if (i.raw() == 0) null else i) else null;
-    var server = try connectrpc.Server.init(url);
+    var server = try connectrpc.Server.init(url, ca_file);
     errdefer server.deinit();
     const topology = try fetchTopology(&server, local_ia);
     topology.endhost_api = server;

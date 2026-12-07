@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! A mock endhost API for the tests (host only, csnet: tests/unit/control_plane/endhost/mock_server.c): a server in a
-//! forked child process that answers one connection with each reply, in order, on the loopback or on a Unix socket.
+//! forked child process that answers one connection with each reply, in order, on the loopback interface.
 
 const std = @import("std");
 const sys = @import("../../sys.zig");
@@ -21,6 +21,11 @@ const SocketAddr = @import("../../addr.zig").SocketAddr;
 const sockaddr = @import("../../util/sockaddr.zig");
 const pb = @import("../protobuf.zig");
 const Ia = @import("../../ia.zig").Ia;
+const mock_tls = @import("mock_tls.zig");
+
+/// The directory of the test data of TLS (tests/testdata/tls, a copy of csnet's, shared with the QUIC tests), relative
+/// to the working directory of the tests.
+pub const TLS_DIR = "tls";
 
 const allocator = std.testing.allocator;
 
@@ -29,8 +34,6 @@ extern "c" fn listen(fd: c_int, backlog: c_int) c_int;
 extern "c" fn accept(fd: c_int, addr: ?*anyopaque, len: ?*anyopaque) c_int;
 extern "c" fn waitpid(pid: c_int, status: ?*c_int, options: c_int) c_int;
 extern "c" fn _exit(code: c_int) noreturn;
-extern "c" fn unlink(path: [*:0]const u8) c_int;
-extern "c" fn getpid() c_int;
 
 /// The answer of the mock server to one connection.
 pub const Reply = struct {
@@ -42,48 +45,52 @@ pub const Reply = struct {
     response: ?[]const u8 = null,
     /// Whether the server keeps the connection open after the response, until the client closes it.
     keep_open: bool = false,
+    /// With TLS, whether the client rejects the certificate of the server, so that the handshake fails.
+    rejected: bool = false,
+    /// With TLS, whether the server closes the connection without close_notify.
+    no_close_notify: bool = false,
 };
 
 pub const MockServer = struct {
     pid: c_int,
     url_buf: [128]u8 = undefined,
     url_len: usize = 0,
-    /// The path of the Unix socket, empty for TCP.
-    unix_path: [64:0]u8 = @splat(0),
+    /// The port on the loopback interface.
+    port: u16 = 0,
 
     pub fn url(self: *const MockServer) []const u8 {
         return self.url_buf[0..self.url_len];
     }
 
-    /// Starts a mock server on a free port of the loopback interface, or on a Unix socket.
-    pub fn start(replies: []const Reply, unix_socket: bool) !MockServer {
+    /// Starts a mock server on a free port of the loopback interface, http://127.0.0.1:<port>/api.
+    pub fn start(replies: []const Reply) !MockServer {
+        return startWith(replies, null);
+    }
+
+    /// Starts a mock server over TLS on a free port of the loopback interface, https://localhost:<port>/api, which
+    /// presents a certificate of the test data, server.pem (localhost and 127.0.0.1) or wrong_name.pem, with server.key.
+    pub fn startTls(replies: []const Reply, cert_name: []const u8) !MockServer {
+        return startWith(replies, cert_name);
+    }
+
+    fn startWith(replies: []const Reply, cert_name: ?[]const u8) !MockServer {
         var server: MockServer = .{ .pid = 0 };
-        var listen_fd: c_int = undefined;
-        if (unix_socket) {
-            const path = try std.fmt.bufPrint(&server.unix_path, "/tmp/zsnet-mock-{d}.sock", .{getpid()});
-            _ = unlink(&server.unix_path);
-            var addr: sys.sockaddr_un = .{ .family = @intCast(sys.AF_UNIX), .path = @splat(0) };
-            @memcpy(addr.path[0..path.len], path);
-            listen_fd = sys.socketFd(sys.AF_UNIX, sys.SOCK_STREAM, 0);
-            if (listen_fd < 0) return error.TestUnexpectedResult;
-            if (sys.bindFd(listen_fd, @ptrCast(&addr), @sizeOf(sys.sockaddr_un)) != 0) return error.TestUnexpectedResult;
-            server.url_len = (try std.fmt.bufPrint(&server.url_buf, "unix:{s}", .{path})).len;
-        } else {
-            listen_fd = sys.socketFd(sys.AF_INET, sys.SOCK_STREAM, 0);
-            if (listen_fd < 0) return error.TestUnexpectedResult;
-            const loopback = sockaddr.toRaw(.{ .ip = .{ .v4 = .{ 127, 0, 0, 1 } }, .port = 0 });
-            if (sys.bindFd(listen_fd, loopback.ptr(), loopback.len) != 0) return error.TestUnexpectedResult;
-            var bound: sys.sockaddr_storage = undefined;
-            var len: sys.socklen_t = @sizeOf(sys.sockaddr_storage);
-            if (sys.getsocknameFd(listen_fd, @ptrCast(&bound), &len) != 0) return error.TestUnexpectedResult;
-            const addr = try sockaddr.fromRaw(@ptrCast(&bound), len);
-            server.url_len = (try std.fmt.bufPrint(&server.url_buf, "http://127.0.0.1:{d}/api", .{addr.port})).len;
-        }
+        const listen_fd = sys.socketFd(sys.AF_INET, sys.SOCK_STREAM, 0);
+        if (listen_fd < 0) return error.TestUnexpectedResult;
+        const loopback = sockaddr.toRaw(.{ .ip = .{ .v4 = .{ 127, 0, 0, 1 } }, .port = 0 });
+        if (sys.bindFd(listen_fd, loopback.ptr(), loopback.len) != 0) return error.TestUnexpectedResult;
+        var bound: sys.sockaddr_storage = undefined;
+        var len: sys.socklen_t = @sizeOf(sys.sockaddr_storage);
+        if (sys.getsocknameFd(listen_fd, @ptrCast(&bound), &len) != 0) return error.TestUnexpectedResult;
+        const addr = try sockaddr.fromRaw(@ptrCast(&bound), len);
+        server.port = addr.port;
+        const scheme_host = if (cert_name != null) "https://localhost" else "http://127.0.0.1";
+        server.url_len = (try std.fmt.bufPrint(&server.url_buf, "{s}:{d}/api", .{ scheme_host, addr.port })).len;
         if (listen(listen_fd, @intCast(replies.len)) != 0) return error.TestUnexpectedResult;
 
         server.pid = fork();
         if (server.pid < 0) return error.TestUnexpectedResult;
-        if (server.pid == 0) serve(listen_fd, replies);
+        if (server.pid == 0) serve(listen_fd, replies, cert_name);
         _ = sys.closeFd(listen_fd);
         return server;
     }
@@ -93,32 +100,79 @@ pub const MockServer = struct {
     pub fn stop(self: *MockServer) !void {
         var status: c_int = 0;
         if (waitpid(self.pid, &status, 0) != self.pid) return error.TestUnexpectedResult;
-        if (self.unix_path[0] != 0) _ = unlink(&self.unix_path);
         // Exited with 0
         if (status != 0) return error.TestMockServerFailed;
     }
 };
 
-// The child process
-// A test that does not make all the requests fails after 10 s instead of waiting forever.
-fn serve(listen_fd: c_int, replies: []const Reply) noreturn {
+// A connection of the child process, over TLS if it has a TLS connection
+const Conn = struct {
+    fd: c_int,
+    tls: ?*mock_tls.Conn = null,
+
+    fn recv(self: *Conn, buf: []u8) isize {
+        if (self.tls) |t| return t.recv(buf);
+        if (!waitFor(self.fd, 10_000)) return -1;
+        return sys.recvFd(self.fd, buf.ptr, buf.len, 0);
+    }
+
+    fn send(self: *Conn, data: []const u8) bool {
+        if (self.tls) |t| return t.send(data);
+        var rest = data;
+        while (rest.len > 0) {
+            const n = sys.sendFd(self.fd, rest.ptr, rest.len, sys.MSG_NOSIGNAL);
+            if (n <= 0) return false;
+            rest = rest[@intCast(n)..];
+        }
+        return true;
+    }
+};
+
+// The child process: answers the connections with the replies, and exits with 0 if all the requests were expected. A
+// test that does not make all the requests fails after 10 s instead of waiting forever.
+fn serve(listen_fd: c_int, replies: []const Reply, cert_name: ?[]const u8) noreturn {
+    var identity: ?mock_tls.Identity = null;
+    if (cert_name) |name| {
+        var path_buf: [256]u8 = undefined;
+        const cert_path = std.fmt.bufPrint(&path_buf, TLS_DIR ++ "/{s}", .{name}) catch _exit(2);
+        identity = mock_tls.Identity.load(cert_path, TLS_DIR ++ "/server.key") catch _exit(2);
+    }
     const bad_request = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
     var all_expected = true;
     for (replies) |reply| {
         if (!waitFor(listen_fd, 10_000)) _exit(1);
-        const fd = accept(listen_fd, null, null);
-        if (fd < 0) _exit(1);
-        if (!readRequest(fd, reply)) {
+        var conn: Conn = .{ .fd = accept(listen_fd, null, null) };
+        if (conn.fd < 0) _exit(1);
+        var tls_conn: mock_tls.Conn = undefined;
+        if (identity != null) {
+            // The handshake fails if and only if the client rejects the server
+            if (mock_tls.Conn.accept(conn.fd, &identity.?)) |c| {
+                tls_conn = c;
+                conn.tls = &tls_conn;
+            }
+            if (conn.tls == null or reply.rejected) {
+                all_expected = all_expected and conn.tls == null and reply.rejected;
+                if (conn.tls) |t| t.deinit();
+                _ = sys.closeFd(conn.fd);
+                continue;
+            }
+        }
+
+        if (!readRequest(&conn, reply)) {
             all_expected = false;
-            sendAll(fd, bad_request);
+            _ = conn.send(bad_request);
         } else if (reply.response) |response| {
-            sendAll(fd, response);
+            _ = conn.send(response);
         }
         if (reply.keep_open) {
             var buf: [256]u8 = undefined;
-            while (waitFor(fd, 10_000) and sys.recvFd(fd, &buf, buf.len, 0) > 0) {}
+            while (conn.recv(&buf) > 0) {}
         }
-        _ = sys.closeFd(fd);
+        if (conn.tls) |t| {
+            if (!reply.no_close_notify) t.closeNotify();
+            t.deinit();
+        }
+        _ = sys.closeFd(conn.fd);
     }
     _exit(if (all_expected) 0 else 1);
 }
@@ -128,25 +182,15 @@ fn waitFor(fd: c_int, timeout_ms: c_int) bool {
     return sys.pollFds(&pfd, 1, timeout_ms) > 0;
 }
 
-fn sendAll(fd: c_int, data: []const u8) void {
-    var rest = data;
-    while (rest.len > 0) {
-        const n = sys.sendFd(fd, rest.ptr, rest.len, sys.MSG_NOSIGNAL);
-        if (n <= 0) return;
-        rest = rest[@intCast(n)..];
-    }
-}
-
 // Reads a request, its header and as many bytes of body as the header announces, and returns whether it is the request
 // of the reply
-fn readRequest(fd: c_int, reply: Reply) bool {
+fn readRequest(conn: *Conn, reply: Reply) bool {
     var request: [65536]u8 = undefined;
     var len: usize = 0;
     var body: ?usize = null;
     var body_len: usize = 0;
     while (len < request.len) {
-        if (!waitFor(fd, 10_000)) return false;
-        const n = sys.recvFd(fd, request[len..].ptr, request.len - len, 0);
+        const n = conn.recv(request[len..]);
         if (n <= 0) return false;
         len += @intCast(n);
         if (body == null) {

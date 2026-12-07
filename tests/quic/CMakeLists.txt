@@ -54,7 +54,7 @@ add_library(quic_test_peer STATIC quic_test_peer.c quic_test_server.c quic_test_
 add_dependencies(quic_test_peer quic_test_mbedtls)
 set_source_files_properties(${NGTCP2_SOURCES} ${PICOTLS_SOURCES} PROPERTIES COMPILE_OPTIONS -w)
 target_compile_definitions(quic_test_peer PRIVATE ${NGTCP2_DEFINITIONS}
-        QUIC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
+        QUIC_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../testdata/tls")
 # The shims of csnet (lib/quic/compat), searched first: ngtcp2's picotls backend uses the OpenSSL binding of picotls,
 # compat/picotls/openssl.h maps it to mbedTLS; mbedTLS 4 moved/removed two headers that picotls/lib/mbedtls.c includes.
 target_include_directories(quic_test_peer BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/compat

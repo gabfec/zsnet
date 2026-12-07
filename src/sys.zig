@@ -31,8 +31,7 @@ pub const sockaddr = backend.sockaddr;
 pub const sockaddr_in = backend.sockaddr_in;
 pub const sockaddr_in6 = backend.sockaddr_in6;
 pub const sockaddr_storage = backend.sockaddr_storage;
-/// The address of a Unix socket, `void` where there are none (`has_unix_sockets`).
-pub const sockaddr_un = backend.sockaddr_un;
+
 /// Whether `sockaddr` and friends start with a `len: u8` field (macOS, ESP-IDF): set it when you build one.
 pub const sockaddr_has_len = backend.sockaddr_has_len;
 pub const iovec = backend.iovec;
@@ -50,16 +49,6 @@ pub const timeval = backend.timeval;
 pub const AF_INET = backend.AF_INET;
 pub const AF_INET6 = backend.AF_INET6;
 pub const AF_UNSPEC = backend.AF_UNSPEC;
-/// 0 where there are no Unix sockets.
-pub const AF_UNIX = backend.AF_UNIX;
-/// Whether the platform has Unix sockets (not lwIP).
-pub const has_unix_sockets = backend.has_unix_sockets;
-
-comptime {
-    // The address of a Unix socket is stored as a `HostAddr`. ESP-IDF has a sys/un.h whose address (110 bytes) does
-    // not fit the 28 bytes of lwIP's sockaddr_storage: `espidf.zig` has no Unix sockets.
-    if (has_unix_sockets) std.debug.assert(@sizeOf(sockaddr_un) <= @sizeOf(sockaddr_storage));
-}
 pub const SOCK_DGRAM = backend.SOCK_DGRAM;
 pub const SOCK_RAW = backend.SOCK_RAW;
 pub const SOCK_STREAM = backend.SOCK_STREAM;
@@ -319,6 +308,13 @@ pub fn eprint(comptime fmt: []const u8, args: anytype) void {
     const s = std.fmt.bufPrint(&buf, fmt, args) catch &buf;
     backend.putStderr(s);
 }
+
+/// The value of an environment variable, or null (always null on the ESP32).
+pub const getenv = backend.getenv;
+
+/// TLS of the ESP-IDF (mbedTLS and its certificate bundle) for the https endhost API, an empty namespace elsewhere,
+/// where the library uses `std.crypto.tls`.
+pub const idf_tls = if (is_espidf) backend.idf_tls else struct {};
 
 // ---------------------------------------------------------------------------------------------------------------
 // The addresses of a host (`getaddrinfo` of the C library, of lwIP on the ESP32)

@@ -34,15 +34,23 @@ const TestNetwork = struct {
     network: Network,
 
     fn create(replies: []const mock.Reply) !TestNetwork {
+        return createTls(replies, false);
+    }
+
+    // Over TLS with the test CA if it should
+    fn createTls(replies: []const mock.Reply, tls: bool) !TestNetwork {
         const underlays = try mock.underlaysResponse(false);
         defer testing.allocator.free(underlays);
         var all: [4]mock.Reply = undefined;
         // The topology asks for the underlays of all the local ASes
         all[0] = .{ .path = LIST_UNDERLAYS_PATH, .request = "", .response = underlays };
         @memcpy(all[1..][0..replies.len], replies);
-        var server = try mock.MockServer.start(all[0 .. 1 + replies.len], false);
+        var server = if (tls)
+            try mock.MockServer.startTls(all[0 .. 1 + replies.len], "server.pem")
+        else
+            try mock.MockServer.start(all[0 .. 1 + replies.len]);
         errdefer server.stop() catch {};
-        const topology = try Topology.fromEndhostApi(server.url(), null);
+        const topology = try Topology.fromEndhostApiWithCa(server.url(), null, mock.TLS_DIR ++ "/ca.pem");
         return .{ .mock = server, .topology = topology, .network = Network.init(topology) };
     }
 
@@ -136,7 +144,7 @@ fn expectSegments(segments: []const @import("../../common/path_segment.zig").Pat
 }
 
 // The up, core and down segments of a response keep their types, see the SegmentType of seg.proto
-test "fetch_up_core_and_down_segments" {
+fn fetchUpCoreAndDownSegments(tls: bool) !void {
     // A path from src through the core ASes core_1 and core_2 to dst
     const src = ia("1-ff00:0:111");
     const core_1 = ia("1-ff00:0:110");
@@ -153,7 +161,7 @@ test "fetch_up_core_and_down_segments" {
     defer testing.allocator.free(response);
     var request = try segmentsRequest(src, dst);
     defer request.deinit(gpa);
-    var t = try TestNetwork.create(&.{.{ .path = LIST_SEGMENTS_PATH, .request = request.items, .response = response }});
+    var t = try TestNetwork.createTls(&.{.{ .path = LIST_SEGMENTS_PATH, .request = request.items, .response = response }}, tls);
     defer t.deinit();
 
     var segments = try control_plane.fetchSegments(&t.network, src, dst);
@@ -164,6 +172,15 @@ test "fetch_up_core_and_down_segments" {
     try expectSegments(segments.ups, 0x1111, core_1);
     try expectSegments(segments.cores, 0x2222, core_2);
     try expectSegments(segments.downs, 0x3333, core_2);
+}
+
+test "fetch_up_core_and_down_segments" {
+    try fetchUpCoreAndDownSegments(false);
+}
+
+// The same over https, with the CA of the certificate of the endhost API
+test "fetch_segments_over_https" {
+    try fetchUpCoreAndDownSegments(true);
 }
 
 // A malformed segment, which a network without TRCs does not verify, is left out, and the other segments are kept

@@ -148,7 +148,7 @@ pub const Connection = struct {
         return connectTo(raw.ptr(), raw.len, deadline_ms);
     }
 
-    /// Opens a stream connection to a socket address of any family (also a Unix socket), see `connect`.
+    /// Opens a stream connection to a socket address of any family, see `connect`.
     pub fn connectTo(addr: *const sys.sockaddr, addr_len: sys.socklen_t, deadline_ms: i64) Error!Connection {
         const fd = sys.socketFd(addr.family, sys.SOCK_STREAM, 0);
         if (fd < 0) return error.ControlServiceConnectFail;
