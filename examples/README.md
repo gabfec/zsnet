@@ -41,8 +41,9 @@ The following examples are available:
   `-s server_name`, `-d` (QUIC packet log). The ESP32 firmware (`esp32/main/main.zig`) runs the same client
   (`simpleQuicClient`) with `CONFIG_CSNET_QUIC`.
 
-- `scmp_error.zig`: Shows how to catch and decode SCMP errors when sending packets. Requires a running
-  `scmp_error_generator` (`zig build run-scmp_error_generator`); both stay in the local AS.
+- `scmp_error.zig`: Shows how to catch and decode SCMP errors when sending packets. Run `scmp_error_example --server`
+  (`zig build run-scmp_error -- --server`) in one terminal, which answers every packet with an SCMP error, and then
+  `scmp_error_example` in another; both stay in the local AS.
 
 - `policy.zig`: Shows how to use a custom path policy. Requires a running `scripts/run-testserver.sh`.
 

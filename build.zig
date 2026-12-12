@@ -126,7 +126,6 @@ const examples = [_][]const u8{
     "paths",
     "policy",
     "scmp_error",
-    "scmp_error_generator",
     "selector",
     "server",
     "timestamps",

@@ -438,7 +438,7 @@ fn recordError(ctx: ?*anyopaque, err: *const scmp.ScmpError) void {
     r.packet_len = err.packet.len;
 }
 
-// The automated version of the scmp_error and scmp_error_generator examples.
+// The automated version of the scmp_error example.
 test "socket_scmp_error_calls_the_callback" {
     var f = Fixture.init();
     defer f.deinit();
