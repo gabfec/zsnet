@@ -291,7 +291,8 @@ src/control_plane/endhost_api/mock_tls.zig
 src/sys.zig                             lookupHost (getaddrinfo of the C library, lwip_getaddrinfo on the ESP32)
 ```
 
-A `Topology` has `control_plane: *const ControlPlane`; only the function that creates it (`Topology.fromFile`,
+Ported from csnet 0c3d185..5687d50, except 2322b41 (the QUIC tests drop the picotls patch), which is not ported yet. A
+`Topology` has `control_plane: *const ControlPlane`; only the function that creates it (`Topology.fromFile`,
 `Topology.fromEndhostApi`) refers to the API, so a program contains only the APIs that it uses (the ESP32 firmware with
 `CONFIG_CSNET_ENDHOST_API` has no gRPC and no file access). The gRPC stack (`grpc`, `http2`, `hpack`, `huffman`,
 `inflate`) stays in `src/control_plane/` (csnet moved its HTTP/2 client into `control_service/`). The unit tests print

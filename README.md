@@ -9,11 +9,12 @@ HPACK, gRPC framing, protobuf, DNS, HTTP/1.1, gzip, the X.509/CMS parsing and th
 `std.crypto`) are part of the library. See [DESIGN.md](DESIGN.md) for the structure and
 [esp32/README.md](esp32/README.md) for the ESP32.
 
-> **Status:** in sync with csnet 0c3d185. `zig build test` runs 483 tests (2 skipped on Linux), `zig build test-quic`
-> runs the 14 tests of the QUIC client against csnet's QUIC test server (ngtcp2 + picotls), `ctest -L unit` passes, the
-> command line tools link against the library and the Zig examples build (`zig build examples -Dquic`). Nothing has run
-> against a real SCION network, and the firmware has not run on a chip. It builds for the ESP32-C6 and the ESP32-S3; the S3 needs a
-> workaround for a bug of the Xtensa backend of the Zig fork, see [esp32/README.md](esp32/README.md).
+> **Status:** in sync with csnet 5687d50, except 2322b41 (the QUIC tests drop the picotls patch), which is not ported
+> yet. `zig build test` runs 535 tests (2 skipped on Linux), `zig build test-quic` runs the 14 tests of the QUIC client
+> against csnet's QUIC test server (ngtcp2 and picotls), `ctest -L unit` passes, the command line tools link against
+> the library and the Zig examples build (`zig build examples -Dquic`). Nothing has run against a real SCION network,
+> and the firmware has not run on a chip. It builds for the ESP32-C6 and the ESP32-S3; the S3 needs a workaround for a
+> bug of the Xtensa backend of the Zig fork, see [esp32/README.md](esp32/README.md).
 
 ## Requirements
 
