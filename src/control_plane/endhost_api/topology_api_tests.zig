@@ -1,5 +1,5 @@
 //! Tests of the topology of the endhost API: the cmocka tests of csnet
-//! (tests/unit/control_plane/endhost/test_topology_api.c), against the mock endhost API (mock_server.zig).
+//! (tests/unit/control_plane/endhost_api/test_topology_api.c), against the mock endhost API (mock_server.zig).
 
 const std = @import("std");
 const Error = @import("../../error.zig").Error;

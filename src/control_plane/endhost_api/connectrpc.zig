@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A client of unary ConnectRPC calls over HTTP/1.1 (csnet: lib/control_plane/endhost/connectrpc.c), see
+//! A client of unary ConnectRPC calls over HTTP/1.1 (csnet: lib/control_plane/endhost_api/connectrpc.c), see
 //! https://connectrpc.com/docs/protocol. A call connects a blocking socket whose sends and receives time out, and
 //! the host is looked up with `sys.lookupHost`.
 

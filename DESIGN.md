@@ -279,14 +279,15 @@ src/control_plane/control_plane.zig     ControlPlane: the requests of a network 
 src/control_plane/control_service/      the control service: control_service.zig (gRPC requests, split of the
                                         segment lookup, core check), topology_file.zig (topology.json)
 src/control_plane/segment.zig           the segments of a response: conversion and verification against the TRCs
-src/control_plane/endhost/              the endhost API: connectrpc.zig (unary ConnectRPC over HTTP/1.1 on a blocking
+src/control_plane/endhost_api/          the endhost API: connectrpc.zig (unary ConnectRPC over HTTP/1.1 on a blocking
                                         socket with timeouts, URLs, host lookup), endhost_api.zig (the requests),
                                         topology_api.zig (Topology.fromEndhostApi), proto.zig (its messages),
                                         mock_server.zig (the mock endhost API of the tests, forked)
-src/control_plane/endhost/tls.zig      https: std.crypto.tls.Client on the socket of a call (a std.Io.Reader/Writer on
+src/control_plane/endhost_api/tls.zig   https: std.crypto.tls.Client on the socket of a call (a std.Io.Reader/Writer on
                                         it, with its timeouts), the CA bundle of a PEM file or of the system; on the
                                         ESP32 mbedTLS of ESP-IDF through esp32/components/scion_tls (sys.idf_tls)
-src/control_plane/endhost/mock_tls.zig  the TLS 1.3 server of the mock endhost API (tests only)
+src/control_plane/endhost_api/mock_tls.zig
+                                        the TLS 1.3 server of the mock endhost API (tests only)
 src/sys.zig                             lookupHost (getaddrinfo of the C library, lwip_getaddrinfo on the ESP32)
 ```
 

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A mock endhost API for the tests (host only, csnet: tests/unit/control_plane/endhost/mock_server.c): a server in a
+//! A mock endhost API for the tests (host only, csnet: tests/unit/control_plane/endhost_api/mock_server.c): a server in a
 //! forked child process that answers one connection with each reply, in order, on the loopback interface.
 
 const std = @import("std");

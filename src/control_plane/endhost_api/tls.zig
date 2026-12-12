@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! TLS for an https endhost API (csnet: the mbedTLS part of lib/control_plane/endhost/connectrpc.c): TLS 1.2 or 1.3 on
+//! TLS for an https endhost API (csnet: the mbedTLS part of lib/control_plane/endhost_api/connectrpc.c): TLS 1.2 or 1.3 on
 //! the blocking socket of a call, whose timeout fails the handshake or the call, with the server verified for its host
 //! name or IP address.
 //! On Linux and macOS it is `std.crypto.tls.Client` with a `std.crypto.Certificate.Bundle` of the CA certificates of a

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// TLS of the https endhost API with the mbedTLS of ESP-IDF, for src/control_plane/endhost/tls.zig (`sys.idf_tls` of
+// TLS of the https endhost API with the mbedTLS of ESP-IDF, for src/control_plane/endhost_api/tls.zig (`sys.idf_tls` of
 // src/sys/espidf.zig). It is the mbedTLS code of csnet's connectrpc.c: TLS 1.2 or 1.3 on a blocking socket of the
 // library, whose timeout fails a send or a receive, the server verified for its name with the CA certificates of a PEM
 // file or the certificate bundle of ESP-IDF. The functions return 0 or more, SCION_TLS_WANT_READ & co. after an

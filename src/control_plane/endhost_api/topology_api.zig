@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The topology of the endhost API (csnet: lib/control_plane/endhost/topology_api.c): the endhost API tells the
+//! The topology of the endhost API (csnet: lib/control_plane/endhost_api/topology_api.c): the endhost API tells the
 //! topology the routers of the local AS, and is the API of the control plane of its networks.
 
 const std = @import("std");

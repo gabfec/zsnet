@@ -15,7 +15,7 @@
 //! The local topology: how to reach the SCION infrastructure of the local AS (csnet: lib/control_plane/topology.c).
 //! The function that creates a topology chooses the API of the control plane that its networks use: `fromFile` the
 //! control service (`control_service/topology_file.zig`), `fromEndhostApi` the endhost API
-//! (`endhost/topology_api.zig`).
+//! (`endhost_api/topology_api.zig`).
 
 const std = @import("std");
 const sys = @import("../sys.zig");
@@ -26,8 +26,8 @@ const SocketAddr = @import("../addr.zig").SocketAddr;
 const IfId = @import("path_metadata.zig").IfId;
 const ControlPlane = @import("control_plane.zig").ControlPlane;
 const topology_file = @import("control_service/topology_file.zig");
-const topology_api = @import("endhost/topology_api.zig");
-const connectrpc = @import("endhost/connectrpc.zig");
+const topology_api = @import("endhost_api/topology_api.zig");
+const connectrpc = @import("endhost_api/connectrpc.zig");
 
 const gpa = sys.allocator;
 /// Matches any interface when determining the next underlay hop.

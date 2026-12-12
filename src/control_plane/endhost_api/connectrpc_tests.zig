@@ -1,4 +1,4 @@
-//! Tests of the ConnectRPC client: the cmocka tests of csnet (tests/unit/control_plane/endhost/test_connectrpc.c),
+//! Tests of the ConnectRPC client: the cmocka tests of csnet (tests/unit/control_plane/endhost_api/test_connectrpc.c),
 //! against the mock endhost API (mock_server.zig).
 
 const std = @import("std");

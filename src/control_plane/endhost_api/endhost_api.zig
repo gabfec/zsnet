@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The endhost API as the API of the control plane (csnet: lib/control_plane/endhost/endhost_api.c): the networks of
+//! The endhost API as the API of the control plane (csnet: lib/control_plane/endhost_api/endhost_api.c): the networks of
 //! a topology of the endhost API fetch the segments, the certificate chains and the TRCs with unary ConnectRPC calls.
 
 const std = @import("std");

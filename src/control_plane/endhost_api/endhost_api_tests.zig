@@ -1,5 +1,5 @@
 //! Tests of the endhost API as the API of the control plane: the cmocka tests of csnet
-//! (tests/unit/control_plane/endhost/test_endhost_api.c), against the mock endhost API (mock_server.zig).
+//! (tests/unit/control_plane/endhost_api/test_endhost_api.c), against the mock endhost API (mock_server.zig).
 
 const std = @import("std");
 const sys = @import("../../sys.zig");
