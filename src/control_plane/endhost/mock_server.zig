@@ -219,9 +219,9 @@ pub fn okResponse(body: []const u8) ![]u8 {
     return std.fmt.allocPrint(allocator, "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {d}\r\n\r\n{s}", .{ body.len, body });
 }
 
-/// The HTTP response of ListUnderlays with the routers of 1-ff00:0:111, and of 1-ff00:0:112 if it is a local AS too,
-/// which the caller frees.
-pub fn underlaysResponse(two_local_ases: bool) ![]u8 {
+/// The HTTP response of ListUnderlays with the routers of 1-ff00:0:111 and 1-ff00:0:112, and `n_local_ases` of them
+/// (0, 1 or 2, in this order) as local ASes, which the caller frees.
+pub fn underlaysResponse(n_local_ases: usize) ![]u8 {
     const ia_111 = try Ia.parse("1-ff00:0:111");
     const ia_112 = try Ia.parse("1-ff00:0:112");
     const gpa = sys.allocator;
@@ -250,8 +250,8 @@ pub fn underlaysResponse(two_local_ases: bool) ![]u8 {
     defer udp.deinit(gpa);
     try pb.putBytesField(&udp, 1, router.items);
     try pb.putBytesField(&udp, 1, other_router.items);
-    try pb.putBytesField(&udp, 2, local_as.items);
-    if (two_local_ases) try pb.putBytesField(&udp, 2, other_local_as.items);
+    if (n_local_ases >= 1) try pb.putBytesField(&udp, 2, local_as.items);
+    if (n_local_ases >= 2) try pb.putBytesField(&udp, 2, other_local_as.items);
 
     var response: std.ArrayList(u8) = .empty;
     defer response.deinit(gpa);

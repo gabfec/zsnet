@@ -43,6 +43,25 @@ fn borderRouterFromProto(router: proto.Router) Error!BorderRouter {
     return .{ .ifids = ifids, .addr = addr };
 }
 
+// Finds the local AS from the routers: the AS if it is not null, or else the only AS of the routers. Older endhost API
+// servers send no local ASes.
+fn findIaOfRouters(udp: []const u8, ia: ?Ia) Error!?Ia {
+    var found: ?Ia = null;
+    var r = pb.Reader.init(udp);
+    while (try r.next()) |f| {
+        if (f.number != proto.UDP_ROUTERS) continue;
+        const router_ia = Ia.fromRaw((try proto.Router.decode(try pb.Reader.expectBytes(f))).isd_as);
+        if (ia) |wanted| {
+            if (router_ia.raw() == wanted.raw()) found = router_ia;
+        } else if (found == null or found.?.raw() == router_ia.raw()) {
+            found = router_ia;
+        } else {
+            return null;
+        }
+    }
+    return found;
+}
+
 // The topology of a local AS of the UDP/IP underlay: the AS if it is not null, or else the only local AS
 fn topologyFromUnderlays(response: []const u8, ia: ?Ia, server_family: c_int) Error!*Topology {
     const udp = (try proto.udpUnderlay(response)) orelse return error.TopologyInvalid;
@@ -59,6 +78,7 @@ fn topologyFromUnderlays(response: []const u8, ia: ?Ia, server_family: c_int) Er
         const local_as = try proto.LocalAs.decode(try pb.Reader.expectBytes(f));
         if (if (ia) |wanted| local_as.isd_as == wanted.raw() else n_local_ases == 1) local_ia = Ia.fromRaw(local_as.isd_as);
     }
+    if (n_local_ases == 0) local_ia = try findIaOfRouters(udp, ia);
     const topology_ia = local_ia orelse return error.TopologyInvalid;
 
     var routers: std.ArrayList(BorderRouter) = .empty;

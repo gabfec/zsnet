@@ -39,7 +39,7 @@ const TestNetwork = struct {
 
     // Over TLS with the test CA if it should
     fn createTls(replies: []const mock.Reply, tls: bool) !TestNetwork {
-        const underlays = try mock.underlaysResponse(false);
+        const underlays = try mock.underlaysResponse(1);
         defer testing.allocator.free(underlays);
         var all: [4]mock.Reply = undefined;
         // The topology asks for the underlays of all the local ASes

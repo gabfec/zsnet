@@ -18,13 +18,13 @@ fn ia(s: []const u8) Ia {
 }
 
 // Creates a topology from a mock server that answers with the underlays
-fn createTopology(local_ia: ?Ia, two_local_ases: bool) !Error!*Topology {
-    return createTopologyTls(local_ia, two_local_ases, false);
+fn createTopology(local_ia: ?Ia, n_local_ases: usize) !Error!*Topology {
+    return createTopologyTls(local_ia, n_local_ases, false);
 }
 
 // Creates a topology from a mock server that answers with the underlays, over TLS with the test CA if it should
-fn createTopologyTls(local_ia: ?Ia, two_local_ases: bool, tls: bool) !Error!*Topology {
-    const response = try mock.underlaysResponse(two_local_ases);
+fn createTopologyTls(local_ia: ?Ia, n_local_ases: usize, tls: bool) !Error!*Topology {
+    const response = try mock.underlaysResponse(n_local_ases);
     defer testing.allocator.free(response);
     var request: std.ArrayList(u8) = .empty;
     defer request.deinit(@import("../../sys.zig").allocator);
@@ -40,7 +40,7 @@ fn createTopologyTls(local_ia: ?Ia, two_local_ases: bool, tls: bool) !Error!*Top
 }
 
 test "topology_of_the_only_local_as" {
-    const topology = try (try createTopology(null, false));
+    const topology = try (try createTopology(null, 1));
     defer topology.release();
 
     try testing.expectEqual(ia("1-ff00:0:111"), topology.localIa());
@@ -52,20 +52,32 @@ test "topology_of_the_only_local_as" {
 }
 
 test "topology_of_one_of_several_local_ases" {
-    const topology = try (try createTopology(ia("1-ff00:0:112"), true));
+    const topology = try (try createTopology(ia("1-ff00:0:112"), 2));
     defer topology.release();
     try testing.expectEqual(ia("1-ff00:0:112"), topology.localIa());
     try testing.expectEqual(AddrFamily.inet6, topology.local_addr_family);
 }
 
 test "topology_needs_a_local_as" {
-    try testing.expectError(error.TopologyInvalid, try createTopology(null, true));
-    try testing.expectError(error.TopologyInvalid, try createTopology(ia("1-ff00:0:113"), false));
+    try testing.expectError(error.TopologyInvalid, try createTopology(null, 2));
+    try testing.expectError(error.TopologyInvalid, try createTopology(ia("1-ff00:0:113"), 1));
+}
+
+// Older endhost API servers send no local ASes: the AS of the routers is the local AS
+test "topology_without_local_ases" {
+    const topology = try (try createTopology(ia("1-ff00:0:111"), 0));
+    try testing.expectEqual(ia("1-ff00:0:111"), topology.localIa());
+    _ = try topology.nextUnderlayHop(2);
+    topology.release();
+
+    // The routers are of two ASes, so no AS is the only one
+    try testing.expectError(error.TopologyInvalid, try createTopology(null, 0));
+    try testing.expectError(error.TopologyInvalid, try createTopology(ia("1-ff00:0:113"), 0));
 }
 
 // The endhost API over https, with the CA of its certificate
 test "topology_over_https" {
-    const topology = try (try createTopologyTls(null, false, true));
+    const topology = try (try createTopologyTls(null, 1, true));
     defer topology.release();
     try testing.expectEqual(ia("1-ff00:0:111"), topology.localIa());
     try testing.expectEqual(@as(u16, 30042), (try topology.nextUnderlayHop(2)).port);
