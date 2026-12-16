@@ -190,7 +190,9 @@ pub const Tls = struct {
     pub fn init(alpn: []const u8, server_name: ?[]const u8, ca_pem: ?[]const u8) error{ Invalid, OutOfMemory }!Tls {
         if (alpn.len == 0 or alpn.len > 255) return error.Invalid;
         if (server_name) |n| if (n.len > 255) return error.Invalid;
-        var ca: ?CaStore = if (ca_pem) |p| try CaStore.parse(p) else null;
+        // Out of line: inlined, the certificate parsing took 14 KB of stack (on the ESP32) on every call, also without
+        // CA certificates
+        var ca: ?CaStore = if (ca_pem) |p| try @call(.never_inline, CaStore.parse, .{p}) else null;
         errdefer if (ca) |*c| c.deinit();
         const a = try gpa.dupe(u8, alpn);
         errdefer gpa.free(a);
