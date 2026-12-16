@@ -45,6 +45,8 @@ const PN_LEN = 4;
 /// The flow control windows of the client (small, as embedded devices have little RAM).
 pub const STREAM_WINDOW = 64 * 1024;
 pub const CONN_WINDOW = 128 * 1024;
+/// The first size of the receive ring of the stream, which grows up to STREAM_WINDOW (a power of two, like it).
+const RX_MIN = 1024;
 const IDLE_TIMEOUT_MS = 300 * 1000;
 const NS_PER_MS = std.time.ns_per_ms;
 const INITIAL_RTT_NS = 333 * NS_PER_MS;
@@ -191,7 +193,7 @@ pub const Conn = struct {
     fin_retx: bool = false,
     peer_max_stream_data: u64 = 0,
     peer_max_data: u64 = 0,
-    /// The received data, in a ring of `STREAM_WINDOW` bytes from `rx_read`.
+    /// The received data, in a ring from `rx_read` of RX_MIN up to STREAM_WINDOW bytes (`growRx`).
     rx: []u8 = &.{},
     rx_read: u64 = 0,
     rx_ranges: RangeSet = .{},
@@ -603,11 +605,29 @@ pub const Conn = struct {
         }
         if (ty & 0x01 != 0) self.rx_fin = end;
         if (end <= self.rx_read or len == 0) return;
-        if (self.rx.len == 0) self.rx = try gpa.alloc(u8, STREAM_WINDOW);
+        try self.growRx(end);
         // Store the new bytes in the ring
         var o = @max(offset, self.rx_read);
-        while (o < end) : (o += 1) self.rx[@intCast(o % STREAM_WINDOW)] = data[@intCast(o - offset)];
+        while (o < end) : (o += 1) self.rx[@intCast(o % self.rx.len)] = data[@intCast(o - offset)];
         try self.rx_ranges.add(@max(offset, self.rx_read), end);
+    }
+
+    /// Makes the receive ring large enough for the data up to `end`: it starts at RX_MIN bytes and doubles up to
+    /// STREAM_WINDOW (which flow control keeps `end - rx_read` within), so that a connection that receives little
+    /// (an MQTT publisher gets a few bytes of acknowledgements) does not hold the whole window.
+    fn growRx(self: *Conn, end: u64) error{OutOfMemory}!void {
+        const need: usize = @intCast(end - self.rx_read);
+        if (need <= self.rx.len) return;
+        var size: usize = @max(self.rx.len, RX_MIN);
+        while (size < need) size *= 2;
+        const new = try gpa.alloc(u8, @min(size, STREAM_WINDOW));
+        if (self.rx.len > 0) {
+            // The bytes of the old ring keep their offsets: those from rx_read on are the ones that can be in use
+            var o = self.rx_read;
+            while (o < self.rx_read + self.rx.len) : (o += 1) new[@intCast(o % new.len)] = self.rx[@intCast(o % self.rx.len)];
+            gpa.free(self.rx);
+        }
+        self.rx = new;
     }
 
     /// The end of the received data that the application can read (contiguous from `rx_read`).
@@ -1178,7 +1198,7 @@ pub const Conn = struct {
             return null;
         }
         const n: usize = @intCast(@min(buf.len, readable - self.rx_read));
-        for (buf[0..n], 0..) |*b, i| b.* = self.rx[@intCast((self.rx_read + i) % STREAM_WINDOW)];
+        for (buf[0..n], 0..) |*b, i| b.* = self.rx[@intCast((self.rx_read + i) % self.rx.len)];
         self.rx_read += n;
         self.rx_ranges.remove(0, self.rx_read) catch {};
         // Let the server send more, once half of a window was read
@@ -1301,3 +1321,21 @@ test "quic: varints and packet numbers" {
     try std.testing.expectEqual(@as(u64, 0), decodePn(null, 0, 32));
 }
 
+test "quic: the receive ring grows on demand and keeps its bytes" {
+    var c: Conn = .{ .tls = undefined, .debug = false };
+    defer if (c.rx.len > 0) gpa.free(c.rx);
+    // Bytes that wrap around the end of the ring
+    c.rx_read = 1000;
+    try c.growRx(c.rx_read + 700);
+    try std.testing.expectEqual(RX_MIN, c.rx.len);
+    for (0..700) |i| c.rx[@intCast((c.rx_read + i) % c.rx.len)] = @truncate(i);
+    try c.growRx(c.rx_read + 700); // fits: unchanged
+    try std.testing.expectEqual(RX_MIN, c.rx.len);
+    try c.growRx(c.rx_read + 3000);
+    try std.testing.expectEqual(4096, c.rx.len);
+    for (0..700) |i| try std.testing.expectEqual(@as(u8, @truncate(i)), c.rx[@intCast((c.rx_read + i) % c.rx.len)]);
+    // Never more than the stream window, which flow control keeps the peer within
+    try c.growRx(c.rx_read + STREAM_WINDOW);
+    try std.testing.expectEqual(STREAM_WINDOW, c.rx.len);
+    for (0..700) |i| try std.testing.expectEqual(@as(u8, @truncate(i)), c.rx[@intCast((c.rx_read + i) % c.rx.len)]);
+}
