@@ -13,9 +13,16 @@
 // limitations under the License.
 
 //! The cryptography of QUIC (RFC 9001) with the only cipher suite of the client, TLS_AES_128_GCM_SHA256: the key
-//! schedule helpers of TLS 1.3 (HKDF-Expand-Label), the initial secrets, packet protection and header protection.
+//! schedule helpers of TLS 1.3 (HKDF-Expand-Label), the initial secrets, packet protection and header protection, and
+//! the key exchange X25519.
+//!
+//! On the ESP32 AES-128-GCM, the AES of header protection and X25519 are the mbedTLS of ESP-IDF (`sys.idf_crypto`,
+//! with the AES accelerator), which its Wi-Fi links anyway; the keys stay bytes here. HKDF and SHA-256 are
+//! `std.crypto` everywhere: they are small, and the TLS transcript is a running hash that is copied for its snapshots.
 
 const std = @import("std");
+const sys = @import("../sys.zig");
+const idf = sys.is_espidf;
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
@@ -62,11 +69,15 @@ pub fn hmac(key: []const u8, msg: []const u8) [HASH_LEN]u8 {
     return out;
 }
 
-/// The keys of one direction of an encryption level: packet protection (AES-128-GCM) and header protection.
+/// An error of mbedTLS on the ESP32, which can only fail for lack of memory there.
+pub const Error = error{OutOfMemory};
+
+/// The keys of one direction of an encryption level: packet protection (AES-128-GCM) and header protection (on the
+/// ESP32 the key, elsewhere its AES context).
 pub const Keys = struct {
     key: [KEY_LEN]u8,
     iv: [IV_LEN]u8,
-    hp: std.crypto.core.aes.AesEncryptCtx(Aes128),
+    hp: if (idf) [KEY_LEN]u8 else std.crypto.core.aes.AesEncryptCtx(Aes128),
 
     pub fn fromSecret(secret: Secret) Keys {
         var k: Keys = undefined;
@@ -74,14 +85,14 @@ pub const Keys = struct {
         return k;
     }
 
-    /// Derives the keys in place: a Keys is 1.6 KB on the ESP32 (the AES context of the header protection), so the
-    /// connection does not build them on the stack and copy them.
+    /// Derives the keys in place: a Keys with the AES context of std.crypto is 1.6 KB, so the connection does not build
+    /// them on the stack and copy them.
     pub fn init(k: *Keys, secret: Secret) void {
         expandLabel(&k.key, secret, "quic key", "");
         expandLabel(&k.iv, secret, "quic iv", "");
         var hp: [KEY_LEN]u8 = undefined;
         expandLabel(&hp, secret, "quic hp", "");
-        k.hp = Aes128.initEnc(hp);
+        k.hp = if (idf) hp else Aes128.initEnc(hp);
     }
 
     /// Sets an optional of keys (a field of the connection) to the keys of the secret, in place.
@@ -99,22 +110,65 @@ pub const Keys = struct {
     }
 
     /// Encrypts the payload in place (the tag is written after it) with the header as associated data.
-    pub fn seal(self: *const Keys, pn: u64, header: []const u8, payload: []u8, tag: *[TAG_LEN]u8) void {
+    pub fn seal(self: *const Keys, pn: u64, header: []const u8, payload: []u8, tag: *[TAG_LEN]u8) Error!void {
+        if (idf) {
+            if (self.gcmIdf(true, pn, header, payload, tag) != 0) return error.OutOfMemory;
+            return;
+        }
         Aes128Gcm.encrypt(payload, tag, payload, header, self.nonce(pn), self.key);
     }
 
     /// Decrypts the payload in place. `error.AuthenticationFailed` if it does not authenticate.
     pub fn open(self: *const Keys, pn: u64, header: []const u8, payload: []u8, tag: [TAG_LEN]u8) error{AuthenticationFailed}!void {
+        if (idf) {
+            var t = tag;
+            if (self.gcmIdf(false, pn, header, payload, &t) != 0) return error.AuthenticationFailed;
+            return;
+        }
         Aes128Gcm.decrypt(payload, payload, tag, header, self.nonce(pn), self.key) catch return error.AuthenticationFailed;
     }
 
+    // AES-128-GCM in place with mbedTLS: 0, -1 if it fails, -2 if the payload does not authenticate
+    fn gcmIdf(self: *const Keys, encrypt: bool, pn: u64, header: []const u8, payload: []u8, tag: *[TAG_LEN]u8) c_int {
+        const n = self.nonce(pn);
+        const enc: c_int = @intFromBool(encrypt);
+        const c = sys.idf_crypto;
+        return c.scion_crypto_aes128_gcm(enc, &self.key, &n, header.ptr, header.len, payload.ptr, payload.len, tag);
+    }
+
     /// The header protection mask of a sample.
-    pub fn mask(self: *const Keys, sample: *const [SAMPLE_LEN]u8) [SAMPLE_LEN]u8 {
+    pub fn mask(self: *const Keys, sample: *const [SAMPLE_LEN]u8) Error![SAMPLE_LEN]u8 {
         var out: [SAMPLE_LEN]u8 = undefined;
+        if (idf) {
+            if (sys.idf_crypto.scion_crypto_aes128_block(&self.hp, sample, &out) != 0) return error.OutOfMemory;
+            return out;
+        }
         self.hp.encrypt(&out, sample);
         return out;
     }
 };
+
+/// The public key of an X25519 secret key.
+pub fn x25519Public(secret: [32]u8) Error![32]u8 {
+    if (idf) {
+        var out: [32]u8 = undefined;
+        if (sys.idf_crypto.scion_crypto_x25519(&secret, null, &out) != 0) return error.OutOfMemory;
+        return out;
+    }
+    return std.crypto.dh.X25519.recoverPublicKey(secret);
+}
+
+/// The shared secret of X25519 with the public key of the peer. `error.IdentityElement` if it is zero (a public key of
+/// low order), as std.crypto has it.
+pub fn x25519Shared(secret: [32]u8, peer: [32]u8) (Error || error{IdentityElement})![32]u8 {
+    if (idf) {
+        var out: [32]u8 = undefined;
+        if (sys.idf_crypto.scion_crypto_x25519(&secret, &peer, &out) != 0) return error.OutOfMemory;
+        if (std.mem.allEqual(u8, &out, 0)) return error.IdentityElement;
+        return out;
+    }
+    return std.crypto.dh.X25519.scalarmult(secret, peer) catch error.IdentityElement;
+}
 
 /// The secrets of the Initial packets of a connection, derived from the destination connection ID of the first
 /// Initial packet of the client.
@@ -147,5 +201,5 @@ test "quic: initial keys of RFC 9001" {
     _ = try std.fmt.hexToBytes(&sample, "d1b1c98dd7689fb8ec11d242b123dc9b");
     var expected_mask: [5]u8 = undefined;
     _ = try std.fmt.hexToBytes(&expected_mask, "437b9aec36");
-    try std.testing.expectEqualSlices(u8, &expected_mask, keys.mask(&sample)[0..5]);
+    try std.testing.expectEqualSlices(u8, &expected_mask, (try keys.mask(&sample))[0..5]);
 }

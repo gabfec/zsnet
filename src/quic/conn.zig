@@ -358,7 +358,7 @@ pub const Conn = struct {
 
         // Header protection
         if (packet.len < pn_offset + 4 + crypto.SAMPLE_LEN) return error.Drop;
-        const mask = keys.mask(packet[pn_offset + 4 ..][0..crypto.SAMPLE_LEN]);
+        const mask = keys.mask(packet[pn_offset + 4 ..][0..crypto.SAMPLE_LEN]) catch return error.Drop;
         packet[0] ^= mask[0] & @as(u8, if (first & 0x80 != 0) 0x0f else 0x1f);
         const pn_len: usize = (packet[0] & 0x3) + 1;
         if (packet.len < pn_offset + pn_len + crypto.TAG_LEN) return error.Drop;
@@ -1017,7 +1017,7 @@ pub const Conn = struct {
         const min_payload: usize = if (space == .initial) capacity else 4;
         while (w.pos < min_payload) w.byte(0x00);
 
-        const len = self.seal(space, keys, s.next_pn, payload_buf[0..w.pos], out);
+        const len = try self.seal(space, keys, s.next_pn, payload_buf[0..w.pos], out);
         s.next_pn += 1;
         pkt.size = @intCast(len);
         if (pkt.ack_eliciting) {
@@ -1129,18 +1129,26 @@ pub const Conn = struct {
             const capacity = MAX_UDP_PAYLOAD - self.headerLen(space) - crypto.TAG_LEN;
             var big: [MAX_UDP_PAYLOAD]u8 = @splat(0);
             @memcpy(big[0..w.pos], payload_buf[0..w.pos]);
-            const len = self.seal(space, keys, s.next_pn, big[0..capacity], out);
+            // No CONNECTION_CLOSE if mbedTLS fails
+            const len = self.seal(space, keys, s.next_pn, big[0..capacity], out) catch return 0;
             s.next_pn += 1;
             return len;
         }
         while (w.pos < 4) w.byte(0);
-        const len = self.seal(space, keys, s.next_pn, payload_buf[0..w.pos], out);
+        const len = self.seal(space, keys, s.next_pn, payload_buf[0..w.pos], out) catch return 0;
         s.next_pn += 1;
         return len;
     }
 
     /// Writes the header, the encrypted payload and the tag, and applies header protection; returns the length.
-    fn seal(self: *const Conn, space: Space, keys: *const Keys, pn: u64, payload: []const u8, out: *[MAX_UDP_PAYLOAD]u8) usize {
+    fn seal(
+        self: *const Conn,
+        space: Space,
+        keys: *const Keys,
+        pn: u64,
+        payload: []const u8,
+        out: *[MAX_UDP_PAYLOAD]u8,
+    ) crypto.Error!usize {
         var p: usize = 0;
         if (space == .application) {
             out[0] = 0x40 | (PN_LEN - 1);
@@ -1173,11 +1181,11 @@ pub const Conn = struct {
         const header = out[0..p];
         @memcpy(out[p..][0..payload.len], payload);
         var tag: [crypto.TAG_LEN]u8 = undefined;
-        keys.seal(pn, header, out[p..][0..payload.len], &tag);
+        try keys.seal(pn, header, out[p..][0..payload.len], &tag);
         @memcpy(out[p + payload.len ..][0..crypto.TAG_LEN], &tag);
         const len = p + payload.len + crypto.TAG_LEN;
 
-        const mask = keys.mask(out[pn_offset + 4 ..][0..crypto.SAMPLE_LEN]);
+        const mask = try keys.mask(out[pn_offset + 4 ..][0..crypto.SAMPLE_LEN]);
         out[0] ^= mask[0] & @as(u8, if (space == .application) 0x1f else 0x0f);
         for (0..PN_LEN) |i| out[pn_offset + i] ^= mask[1 + i];
         return len;

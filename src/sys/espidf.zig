@@ -368,8 +368,8 @@ pub const idf_tls = struct {
     pub extern fn scion_tls_free(ssl: ?*anyopaque) void;
 };
 
-/// Hashes and ECDSA signatures with the mbedTLS (PSA) of ESP-IDF, through esp32/components/scion_crypto/scion_crypto.c:
-/// the functions return 0 or more, or a negative code.
+/// The cryptography with the mbedTLS (PSA) of ESP-IDF, through esp32/components/scion_crypto/scion_crypto.c: hashes,
+/// ECDSA signatures, AES-128-GCM, AES and X25519. The functions return 0 or more, or a negative code.
 pub const idf_crypto = struct {
     /// A part of a message.
     pub const Part = extern struct { ptr: [*]const u8, len: usize };
@@ -387,6 +387,22 @@ pub const idf_crypto = struct {
         signature: [*]const u8,
         signature_len: usize,
     ) c_int;
+    /// AES-128-GCM in place, encrypt != 0 writes the tag, otherwise it is checked: 0, -1 if mbedTLS fails, -2 if the
+    /// data does not authenticate.
+    pub extern fn scion_crypto_aes128_gcm(
+        encrypt: c_int,
+        key: *const [16]u8,
+        nonce: *const [12]u8,
+        ad: [*]const u8,
+        ad_len: usize,
+        data: [*]u8,
+        len: usize,
+        tag: *[16]u8,
+    ) c_int;
+    /// Encrypts one block with AES-128: 0 or -1.
+    pub extern fn scion_crypto_aes128_block(key: *const [16]u8, in: *const [16]u8, out: *[16]u8) c_int;
+    /// X25519: the public key of the secret key (peer null) or the shared secret with the peer, 0 or -1.
+    pub extern fn scion_crypto_x25519(secret: *const [32]u8, peer: ?*const [32]u8, out: *[32]u8) c_int;
 };
 
 /// No resolver for DNS records on the ESP32 (the bootstrapper is not built there); `getaddrinfoRaw` looks up hosts.

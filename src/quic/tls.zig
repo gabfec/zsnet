@@ -30,7 +30,6 @@ const der = @import("../control_plane/pki/der.zig");
 
 const gpa = sys.allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
-const X25519 = std.crypto.dh.X25519;
 
 /// The encryption levels of QUIC that carry handshake messages.
 pub const Level = enum(u2) { initial = 0, handshake = 1, application = 2 };
@@ -224,7 +223,7 @@ pub const Tls = struct {
         var random: [32]u8 = undefined;
         sys.fillRandom(&random);
         sys.fillRandom(&self.secret_key);
-        const public_key = X25519.recoverPublicKey(self.secret_key);
+        const public_key = crypto.x25519Public(self.secret_key) catch return self.fail(.internal_error);
 
         var exts: std.ArrayList(u8) = .empty;
         defer exts.deinit(gpa);
@@ -375,7 +374,9 @@ pub const Tls = struct {
                     const group = data.int(u16) catch return self.fail(.decode_error);
                     const key = data.vec(u16) catch return self.fail(.decode_error);
                     if (group != GROUP_X25519 or key.len != 32) return self.fail(.illegal_parameter);
-                    shared = X25519.scalarmult(self.secret_key, key[0..32].*) catch return self.fail(.illegal_parameter);
+                    shared = crypto.x25519Shared(self.secret_key, key[0..32].*) catch |err| {
+                        return self.fail(if (err == error.IdentityElement) .illegal_parameter else .internal_error);
+                    };
                 },
                 else => {},
             }
