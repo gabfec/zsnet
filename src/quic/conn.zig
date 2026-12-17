@@ -321,7 +321,12 @@ pub const Conn = struct {
                 if (e.app) {
                     try w.print("the server closed it (application error 0x{x})", .{e.code});
                 } else if (e.code >= CRYPTO_ERROR and e.code < CRYPTO_ERROR + 0x100) {
-                    try w.print("the server sent TLS alert {d}", .{e.code - CRYPTO_ERROR});
+                    const alert = e.code - CRYPTO_ERROR;
+                    if (std.enums.fromInt(tls_mod.Alert, alert)) |a| {
+                        try w.print("the server sent TLS alert {s} ({d})", .{ @tagName(a), alert });
+                    } else {
+                        try w.print("the server sent TLS alert {d}", .{alert});
+                    }
                 } else {
                     try w.print("the server closed it (QUIC error 0x{x})", .{e.code});
                 }

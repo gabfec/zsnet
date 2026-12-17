@@ -361,7 +361,7 @@ test "quic_rejects_an_untrusted_certificate" {
 test "quic_rejects_a_wrong_alpn" {
     var cfg = config();
     cfg.alpn = "other";
-    try expectHandshakeFailure(&cfg, "the server closed it (QUIC error 0xc)");
+    try expectHandshakeFailure(&cfg, "the server sent TLS alert no_application_protocol (120)");
 }
 
 test "quic_reports_server_close" {
