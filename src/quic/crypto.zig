@@ -70,12 +70,24 @@ pub const Keys = struct {
 
     pub fn fromSecret(secret: Secret) Keys {
         var k: Keys = undefined;
+        k.init(secret);
+        return k;
+    }
+
+    /// Derives the keys in place: a Keys is 1.6 KB on the ESP32 (the AES context of the header protection), so the
+    /// connection does not build them on the stack and copy them.
+    pub fn init(k: *Keys, secret: Secret) void {
         expandLabel(&k.key, secret, "quic key", "");
         expandLabel(&k.iv, secret, "quic iv", "");
         var hp: [KEY_LEN]u8 = undefined;
         expandLabel(&hp, secret, "quic hp", "");
         k.hp = Aes128.initEnc(hp);
-        return k;
+    }
+
+    /// Sets an optional of keys (a field of the connection) to the keys of the secret, in place.
+    pub fn set(slot: *?Keys, secret: Secret) void {
+        slot.* = @as(Keys, undefined);
+        slot.*.?.init(secret);
     }
 
     fn nonce(self: *const Keys, pn: u64) [IV_LEN]u8 {

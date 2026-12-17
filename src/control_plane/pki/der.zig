@@ -215,6 +215,10 @@ pub fn timeOf(e: Element) DerError!i64 {
     return unixTime(year, month, day, hour, min, sec);
 }
 
+// The base64 decoder of PEM bodies. A constant, because its tables take 4.6 KB that would otherwise be built on the
+// stack at every call.
+const pem_decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
+
 /// Decodes the base64 content of the first PEM block with the label (e.g. "CERTIFICATE") that starts at or after
 /// `start` into `out` (allocated by the caller, at least as long as the input). Returns the decoded bytes and the
 /// position after the block, null if there is no further block.
@@ -224,8 +228,7 @@ pub fn pemBlock(text: []const u8, start: usize, comptime label: []const u8, out:
     const b = std.mem.indexOfPos(u8, text, start, begin) orelse return null;
     const body_start = b + begin.len;
     const e = std.mem.indexOfPos(u8, text, body_start, end_marker) orelse return error.Malformed;
-    const decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
-    const n = decoder.decode(out, text[body_start..e]) catch return error.Malformed;
+    const n = pem_decoder.decode(out, text[body_start..e]) catch return error.Malformed;
     return .{ .der = out[0..n], .end = e + end_marker.len };
 }
 

@@ -45,6 +45,8 @@ const PN_LEN = 4;
 /// The flow control windows of the client (small, as embedded devices have little RAM).
 pub const STREAM_WINDOW = 64 * 1024;
 pub const CONN_WINDOW = 128 * 1024;
+/// The first size of the receive ring of the stream, which grows up to STREAM_WINDOW (a power of two, like it).
+const RX_MIN = 1024;
 const IDLE_TIMEOUT_MS = 300 * 1000;
 const NS_PER_MS = std.time.ns_per_ms;
 const INITIAL_RTT_NS = 333 * NS_PER_MS;
@@ -191,7 +193,7 @@ pub const Conn = struct {
     fin_retx: bool = false,
     peer_max_stream_data: u64 = 0,
     peer_max_data: u64 = 0,
-    /// The received data, in a ring of `STREAM_WINDOW` bytes from `rx_read`.
+    /// The received data, in a ring from `rx_read` of RX_MIN up to STREAM_WINDOW bytes (`growRx`).
     rx: []u8 = &.{},
     rx_read: u64 = 0,
     rx_ranges: RangeSet = .{},
@@ -204,15 +206,18 @@ pub const Conn = struct {
 
     buffered: [MAX_BUFFERED]?Buffered = @splat(null),
 
-    /// Creates the connection and queues the ClientHello.
-    pub fn init(t: Tls, debug: bool) error{OutOfMemory}!Conn {
-        var c: Conn = .{ .tls = t, .debug = debug };
+    /// Creates the connection and queues the ClientHello. The connection is initialized where it lives and takes over
+    /// `t`: a Conn is large (11 KB on the ESP32), so it is not built on the stack and copied. On an error everything
+    /// is freed, `t` too.
+    pub fn init(c: *Conn, t: Tls, debug: bool) error{OutOfMemory}!void {
+        c.* = .{ .tls = t, .debug = debug };
+        errdefer c.deinit();
         sys.fillRandom(c.dcid[0..INITIAL_DCID_LEN]);
         c.original_dcid = c.dcid[0..INITIAL_DCID_LEN].*;
         sys.fillRandom(&c.scid);
         const secrets = crypto.initialSecrets(&c.original_dcid);
-        c.spaces[0].tx = Keys.fromSecret(secrets.client);
-        c.spaces[0].rx = Keys.fromSecret(secrets.server);
+        Keys.set(&c.spaces[0].tx, secrets.client);
+        Keys.set(&c.spaces[0].rx, secrets.server);
         c.last_received = sys.monotonicNs();
 
         var params: std.ArrayList(u8) = .empty;
@@ -225,7 +230,6 @@ pub const Conn = struct {
         try putVarint(&params, CID_LEN);
         try params.appendSlice(gpa, &c.scid);
         c.tls.start(params.items) catch return error.OutOfMemory;
-        return c;
     }
 
     pub fn deinit(self: *Conn) void {
@@ -346,7 +350,7 @@ pub const Conn = struct {
 
         const s = &self.spaces[@intFromEnum(space)];
         if (s.discarded) return end;
-        const keys = s.rx orelse {
+        const keys = if (s.rx) |*k| k else {
             // The keys come with the handshake messages that the packet may have overtaken
             self.buffer(space, packet) catch {};
             return end;
@@ -412,8 +416,8 @@ pub const Conn = struct {
     fn afterHandshakeProgress(self: *Conn) RecvError!void {
         if (self.closed) return;
         if (self.tls.has_handshake_keys and self.spaces[1].tx == null) {
-            self.spaces[1].tx = Keys.fromSecret(self.tls.client_handshake);
-            self.spaces[1].rx = Keys.fromSecret(self.tls.server_handshake);
+            Keys.set(&self.spaces[1].tx, self.tls.client_handshake);
+            Keys.set(&self.spaces[1].rx, self.tls.server_handshake);
             self.log("handshake keys installed", .{});
             self.processBuffered(self.last_received);
         }
@@ -425,8 +429,8 @@ pub const Conn = struct {
             };
         }
         if (self.tls.has_application_keys and self.spaces[2].tx == null) {
-            self.spaces[2].tx = Keys.fromSecret(self.tls.client_application);
-            self.spaces[2].rx = Keys.fromSecret(self.tls.server_application);
+            Keys.set(&self.spaces[2].tx, self.tls.client_application);
+            Keys.set(&self.spaces[2].rx, self.tls.server_application);
             if (self.peer.max_streams_bidi < 1) {
                 self.fail(STREAM_STATE_ERROR);
                 return;
@@ -601,11 +605,29 @@ pub const Conn = struct {
         }
         if (ty & 0x01 != 0) self.rx_fin = end;
         if (end <= self.rx_read or len == 0) return;
-        if (self.rx.len == 0) self.rx = try gpa.alloc(u8, STREAM_WINDOW);
+        try self.growRx(end);
         // Store the new bytes in the ring
         var o = @max(offset, self.rx_read);
-        while (o < end) : (o += 1) self.rx[@intCast(o % STREAM_WINDOW)] = data[@intCast(o - offset)];
+        while (o < end) : (o += 1) self.rx[@intCast(o % self.rx.len)] = data[@intCast(o - offset)];
         try self.rx_ranges.add(@max(offset, self.rx_read), end);
+    }
+
+    /// Makes the receive ring large enough for the data up to `end`: it starts at RX_MIN bytes and doubles up to
+    /// STREAM_WINDOW (which flow control keeps `end - rx_read` within), so that a connection that receives little
+    /// (an MQTT publisher gets a few bytes of acknowledgements) does not hold the whole window.
+    fn growRx(self: *Conn, end: u64) error{OutOfMemory}!void {
+        const need: usize = @intCast(end - self.rx_read);
+        if (need <= self.rx.len) return;
+        var size: usize = @max(self.rx.len, RX_MIN);
+        while (size < need) size *= 2;
+        const new = try gpa.alloc(u8, @min(size, STREAM_WINDOW));
+        if (self.rx.len > 0) {
+            // The bytes of the old ring keep their offsets: those from rx_read on are the ones that can be in use
+            var o = self.rx_read;
+            while (o < self.rx_read + self.rx.len) : (o += 1) new[@intCast(o % new.len)] = self.rx[@intCast(o % self.rx.len)];
+            gpa.free(self.rx);
+        }
+        self.rx = new;
     }
 
     /// The end of the received data that the application can read (contiguous from `rx_read`).
@@ -816,7 +838,7 @@ pub const Conn = struct {
     // The time of the loss detection timer: the earliest loss time, else the probe timeout
     fn lossTimer(self: *const Conn) ?Timer {
         var best: ?Timer = null;
-        for (self.spaces, 0..) |s, i| {
+        for (&self.spaces, 0..) |*s, i| {
             if (s.discarded) continue;
             if (s.loss_time) |t| {
                 if (best == null or t < best.?.time) best = .{ .time = t, .space = @enumFromInt(i), .kind = .loss };
@@ -825,13 +847,13 @@ pub const Conn = struct {
         if (best) |b| return b;
 
         const backoff = @as(u64, 1) << self.pto_count;
-        for (self.spaces, 0..) |s, i| {
+        for (&self.spaces, 0..) |*s, i| {
             if (s.discarded) continue;
             const space: Space = @enumFromInt(i);
             // The application data is only probed once the handshake is done
             if (space == .application and !self.established) continue;
             const last = s.time_of_last_ack_eliciting orelse continue;
-            if (!hasAckElicitingInFlight(&s)) continue;
+            if (!hasAckElicitingInFlight(s)) continue;
             var duration = self.ptoBase() * backoff;
             if (space == .application) duration += self.peer.max_ack_delay_ms * NS_PER_MS * backoff;
             const t = last + duration;
@@ -926,7 +948,7 @@ pub const Conn = struct {
     fn buildPacket(self: *Conn, space: Space, out: *[MAX_UDP_PAYLOAD]u8, now: u64) error{OutOfMemory}!usize {
         const s = &self.spaces[@intFromEnum(space)];
         if (s.discarded) return 0;
-        const keys = s.tx orelse return 0;
+        const keys = if (s.tx) |*k| k else return 0;
         const hdr_len = self.headerLen(space);
         const capacity = MAX_UDP_PAYLOAD - hdr_len - crypto.TAG_LEN;
         var payload_buf: [MAX_UDP_PAYLOAD]u8 = undefined;
@@ -995,7 +1017,7 @@ pub const Conn = struct {
         const min_payload: usize = if (space == .initial) capacity else 4;
         while (w.pos < min_payload) w.byte(0x00);
 
-        const len = self.seal(space, &keys, s.next_pn, payload_buf[0..w.pos], out);
+        const len = self.seal(space, keys, s.next_pn, payload_buf[0..w.pos], out);
         s.next_pn += 1;
         pkt.size = @intCast(len);
         if (pkt.ack_eliciting) {
@@ -1089,7 +1111,7 @@ pub const Conn = struct {
 
     fn buildClose(self: *Conn, space: Space, app: bool, code: u64, out: *[MAX_UDP_PAYLOAD]u8) usize {
         const s = &self.spaces[@intFromEnum(space)];
-        const keys = s.tx orelse return 0;
+        const keys = if (s.tx) |*k| k else return 0;
         var payload_buf: [64]u8 = undefined;
         var w: Writer = .{ .buf = &payload_buf };
         if (app) {
@@ -1107,12 +1129,12 @@ pub const Conn = struct {
             const capacity = MAX_UDP_PAYLOAD - self.headerLen(space) - crypto.TAG_LEN;
             var big: [MAX_UDP_PAYLOAD]u8 = @splat(0);
             @memcpy(big[0..w.pos], payload_buf[0..w.pos]);
-            const len = self.seal(space, &keys, s.next_pn, big[0..capacity], out);
+            const len = self.seal(space, keys, s.next_pn, big[0..capacity], out);
             s.next_pn += 1;
             return len;
         }
         while (w.pos < 4) w.byte(0);
-        const len = self.seal(space, &keys, s.next_pn, payload_buf[0..w.pos], out);
+        const len = self.seal(space, keys, s.next_pn, payload_buf[0..w.pos], out);
         s.next_pn += 1;
         return len;
     }
@@ -1176,7 +1198,7 @@ pub const Conn = struct {
             return null;
         }
         const n: usize = @intCast(@min(buf.len, readable - self.rx_read));
-        for (buf[0..n], 0..) |*b, i| b.* = self.rx[@intCast((self.rx_read + i) % STREAM_WINDOW)];
+        for (buf[0..n], 0..) |*b, i| b.* = self.rx[@intCast((self.rx_read + i) % self.rx.len)];
         self.rx_read += n;
         self.rx_ranges.remove(0, self.rx_read) catch {};
         // Let the server send more, once half of a window was read
@@ -1297,4 +1319,23 @@ test "quic: varints and packet numbers" {
     // RFC 9000, appendix A.3
     try std.testing.expectEqual(@as(u64, 0xa82f9b32), decodePn(0xa82f30ea, 0x9b32, 16));
     try std.testing.expectEqual(@as(u64, 0), decodePn(null, 0, 32));
+}
+
+test "quic: the receive ring grows on demand and keeps its bytes" {
+    var c: Conn = .{ .tls = undefined, .debug = false };
+    defer if (c.rx.len > 0) gpa.free(c.rx);
+    // Bytes that wrap around the end of the ring
+    c.rx_read = 1000;
+    try c.growRx(c.rx_read + 700);
+    try std.testing.expectEqual(RX_MIN, c.rx.len);
+    for (0..700) |i| c.rx[@intCast((c.rx_read + i) % c.rx.len)] = @truncate(i);
+    try c.growRx(c.rx_read + 700); // fits: unchanged
+    try std.testing.expectEqual(RX_MIN, c.rx.len);
+    try c.growRx(c.rx_read + 3000);
+    try std.testing.expectEqual(4096, c.rx.len);
+    for (0..700) |i| try std.testing.expectEqual(@as(u8, @truncate(i)), c.rx[@intCast((c.rx_read + i) % c.rx.len)]);
+    // Never more than the stream window, which flow control keeps the peer within
+    try c.growRx(c.rx_read + STREAM_WINDOW);
+    try std.testing.expectEqual(STREAM_WINDOW, c.rx.len);
+    for (0..700) |i| try std.testing.expectEqual(@as(u8, @truncate(i)), c.rx[@intCast((c.rx_read + i) % c.rx.len)]);
 }

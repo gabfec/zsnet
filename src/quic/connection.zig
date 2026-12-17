@@ -67,25 +67,28 @@ pub const Connection = struct {
         if (options.local_addr) |a| try socket.bind(a);
         try socket.connect(addr, ia);
 
-        const tls = Tls.init(options.alpn, options.server_name, options.ca_pem) catch |e| {
+        // The steps below are kept out of line: inlined into one function, each kept its own stack space (together
+        // 15 KB on the ESP32); as calls they reuse it.
+        const tls = @call(.never_inline, Tls.init, .{ options.alpn, options.server_name, options.ca_pem }) catch |e| {
             return if (e == error.OutOfMemory) error.OutOfMemory else error.TlsSetupFail;
         };
-        // The connection takes over the TLS state
-        const conn = try Conn.init(tls, options.debug);
-
         const self = gpa.create(Connection) catch {
-            var c = conn;
-            c.deinit();
+            var t = tls;
+            t.deinit();
             return error.OutOfMemory;
         };
-        self.* = .{ .socket = socket, .conn = conn };
+        errdefer gpa.destroy(self);
+        self.socket = socket;
+        self.err = null;
+        // The connection takes over the TLS state. It is built in place: a Conn is 11 KB on the ESP32, copies of
+        // it overflowed the stack of a 32 KB task.
+        try @call(.never_inline, Conn.init, .{ &self.conn, tls, options.debug });
         // Sends the Initial packet
-        self.flush();
+        @call(.never_inline, flush, .{self});
         if (self.conn.closed) {
             const err = self.err.?;
             self.conn.deinit();
-            gpa.destroy(self);
-            return err;
+            return err; // self and the socket are freed by the errdefers
         }
         return self;
     }
