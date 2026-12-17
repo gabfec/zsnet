@@ -323,7 +323,7 @@ const SignerInfo = struct {
         const signature_alg = cert.hashAlgOf(self.signature_algorithm, true) orelse return error.TrcInvalid;
 
         var digest_buf: [64]u8 = undefined;
-        const digest = cert.digest(digest_alg, &.{payload}, &digest_buf);
+        const digest = cert.digest(digest_alg, &.{payload}, &digest_buf) catch return error.TrcInvalid;
         if (!std.mem.eql(u8, digest, self.message_digest)) return error.TrcInvalid;
 
         // The signed attributes are signed with the tag of a SET instead of their implicit tag

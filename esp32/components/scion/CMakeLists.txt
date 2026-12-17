@@ -19,15 +19,15 @@ get_filename_component(SCION_ROOT ${SCION_ROOT} ABSOLUTE)
 include(${CMAKE_CURRENT_LIST_DIR}/zig.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/sdkconfig_zig.cmake)
 
-# scion_tls: the mbedTLS of ESP-IDF for an https endhost API
+# scion_tls: the mbedTLS of ESP-IDF for an https endhost API, scion_crypto: hashes and ECDSA signatures with it
 idf_component_register(INCLUDE_DIRS "${SCION_ROOT}/include"
-        REQUIRES esp_libc lwip vfs esp_hw_support scion_tls)
+        REQUIRES esp_libc lwip vfs esp_hw_support scion_tls scion_crypto)
 
 # The early expansion of the build system, which only collects the requirements, cannot run the commands below
 if (NOT CMAKE_BUILD_EARLY_EXPANSION)
     set(ZIG_ARGS "")
     set(ZIG_DEPENDS "")
-    set(LIB_REQUIRES esp_libc lwip vfs esp_hw_support scion_tls)
+    set(LIB_REQUIRES esp_libc lwip vfs esp_hw_support scion_tls scion_crypto)
     # CONFIG_CSNET_QUIC (components/scion_quic/Kconfig) puts the QUIC library into libscion.a
     if (CONFIG_CSNET_QUIC)
         list(APPEND ZIG_ARGS "-Dquic")

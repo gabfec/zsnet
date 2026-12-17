@@ -368,6 +368,27 @@ pub const idf_tls = struct {
     pub extern fn scion_tls_free(ssl: ?*anyopaque) void;
 };
 
+/// Hashes and ECDSA signatures with the mbedTLS (PSA) of ESP-IDF, through esp32/components/scion_crypto/scion_crypto.c:
+/// the functions return 0 or more, or a negative code.
+pub const idf_crypto = struct {
+    /// A part of a message.
+    pub const Part = extern struct { ptr: [*]const u8, len: usize };
+    /// Hashes the parts into out with SHA-256, SHA-384 or SHA-512 (`cert.HashAlg`): the length of the digest, or -1.
+    pub extern fn scion_crypto_hash(alg: c_int, parts: [*]const Part, n: usize, out: *[64]u8) c_int;
+    /// Verifies an ECDSA signature (r and s) of a digest with a key of P-256 or P-384 (bits), its uncompressed point:
+    /// 0 if it is valid, -1 if the key is invalid, -2 if the signature is.
+    pub extern fn scion_crypto_ecdsa_verify(
+        bits: usize,
+        alg: c_int,
+        key: [*]const u8,
+        key_len: usize,
+        digest: [*]const u8,
+        digest_len: usize,
+        signature: [*]const u8,
+        signature_len: usize,
+    ) c_int;
+};
+
 /// No resolver for DNS records on the ESP32 (the bootstrapper is not built there); `getaddrinfoRaw` looks up hosts.
 pub const has_dns = false;
 

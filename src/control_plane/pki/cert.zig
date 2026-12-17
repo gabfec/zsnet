@@ -19,10 +19,15 @@
 //!
 //! Only ECDSA keys on P-256 and P-384 and the signature algorithms ECDSA with SHA-256, SHA-384 and SHA-512 are
 //! supported (`std.crypto`); the control-plane PKI allows nothing else except P-521, which `std.crypto` lacks.
+//!
+//! On the ESP32 the hashes and the signatures are the mbedTLS of ESP-IDF (`sys.idf_crypto`), which its Wi-Fi links
+//! anyway: the curves of `std.crypto` would add about 150 KB there. A key is then the SEC1 encoding of its point, which
+//! must be uncompressed, and mbedTLS checks that it is on the curve when it verifies a signature.
 
 const std = @import("std");
 const Ia = @import("../../ia.zig").Ia;
 const der = @import("der.zig");
+const sys = @import("../../sys.zig");
 const Element = der.Element;
 const Reader = der.Reader;
 const DerError = der.DerError;
@@ -71,10 +76,10 @@ pub const CertType = enum { invalid, sensitive, regular, root, ca, as };
 /// The hash function of a signature.
 pub const HashAlg = enum { sha256, sha384, sha512 };
 
-/// A public key: an uncompressed point of a curve.
+/// A public key: a point of a curve (on the ESP32 its uncompressed SEC1 encoding, see the top).
 pub const PublicKey = union(enum) {
-    p256: P256,
-    p384: P384,
+    p256: if (sys.is_espidf) [65]u8 else P256,
+    p384: if (sys.is_espidf) [97]u8 else P384,
 };
 
 /// A parsed X.509 certificate. The slices point into the encoding it was parsed from.
@@ -343,13 +348,23 @@ fn parsePublicKey(spki: Element) DerError!PublicKey {
     const params = alg.params orelse return error.Malformed;
     if (params.tag != der.OID) return error.Malformed;
     const point = key.content[1..];
-    if (std.mem.eql(u8, params.content, OID_P256)) {
-        return .{ .p256 = P256.fromSec1(point) catch return error.Malformed };
-    }
-    if (std.mem.eql(u8, params.content, OID_P384)) {
-        return .{ .p384 = P384.fromSec1(point) catch return error.Malformed };
-    }
+    if (std.mem.eql(u8, params.content, OID_P256)) return .{ .p256 = try parsePoint(P256, point) };
+    if (std.mem.eql(u8, params.content, OID_P384)) return .{ .p384 = try parsePoint(P384, point) };
     return error.Malformed;
+}
+
+fn PointOf(comptime Curve: type) type {
+    return @FieldType(PublicKey, if (Curve == P256) "p256" else "p384");
+}
+
+// A point of a curve from its SEC1 encoding, on the ESP32 the encoding itself (uncompressed only)
+fn parsePoint(comptime Curve: type, point: []const u8) DerError!PointOf(Curve) {
+    if (sys.is_espidf) {
+        const len = 1 + 2 * Curve.Fe.encoded_length;
+        if (point.len != len or point[0] != 0x04) return error.Malformed;
+        return point[0..len].*;
+    }
+    return Curve.fromSec1(point) catch error.Malformed;
 }
 
 /// Finds the ISD-AS in a distinguished name. It must be in its canonical form and must not be a wildcard.
@@ -451,15 +466,47 @@ fn verifyDigest(comptime Curve: type, key: Curve, digest_bytes: []const u8, sign
 /// Verifies an ECDSA signature (DER) over the concatenation of the parts with a public key.
 pub fn verifySignature(key: PublicKey, hash_alg: HashAlg, parts: []const []const u8, signature: []const u8) SignatureError!void {
     var buf: [64]u8 = undefined;
-    const d = digest(hash_alg, parts, &buf);
+    const d = digest(hash_alg, parts, &buf) catch return error.SignatureInvalid;
+    if (sys.is_espidf) return switch (key) {
+        .p256 => |k| verifyDigestIdf(32, &k, hash_alg, d, signature),
+        .p384 => |k| verifyDigestIdf(48, &k, hash_alg, d, signature),
+    };
     return switch (key) {
         .p256 => |k| verifyDigest(P256, k, d, signature),
         .p384 => |k| verifyDigest(P384, k, d, signature),
     };
 }
 
-/// A hash of one of the hash algorithms, over several parts.
-pub fn digest(alg: HashAlg, parts: []const []const u8, out: *[64]u8) []const u8 {
+// Verifies an ECDSA signature of a digest with the uncompressed point of a key, whose scalars have len bytes, with the
+// mbedTLS of ESP-IDF
+fn verifyDigestIdf(
+    comptime len: usize,
+    key: []const u8,
+    hash_alg: HashAlg,
+    digest_bytes: []const u8,
+    signature: []const u8,
+) SignatureError!void {
+    const rs = try parseSignature(len, signature);
+    const raw = rs[0] ++ rs[1];
+    const alg = @intFromEnum(hash_alg);
+    const d = digest_bytes;
+    const rc = sys.idf_crypto.scion_crypto_ecdsa_verify(len * 8, alg, key.ptr, key.len, d.ptr, d.len, &raw, raw.len);
+    if (rc != 0) return error.SignatureInvalid;
+}
+
+pub const DigestError = error{HashFailed};
+
+/// A hash of one of the hash algorithms, over several parts (at most 4 on the ESP32). It fails only on the ESP32, if
+/// mbedTLS fails (no memory for the context of the SHA accelerator).
+pub fn digest(alg: HashAlg, parts: []const []const u8, out: *[64]u8) DigestError![]const u8 {
+    if (sys.is_espidf) {
+        var idf_parts: [4]sys.idf_crypto.Part = undefined;
+        std.debug.assert(parts.len <= idf_parts.len);
+        for (parts, idf_parts[0..parts.len]) |p, *ip| ip.* = .{ .ptr = p.ptr, .len = p.len };
+        const n = sys.idf_crypto.scion_crypto_hash(@intFromEnum(alg), &idf_parts, parts.len, out);
+        if (n < 0) return error.HashFailed;
+        return out[0..@intCast(n)];
+    }
     switch (alg) {
         inline else => |a| {
             const H = switch (a) {

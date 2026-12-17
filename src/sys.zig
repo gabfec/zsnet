@@ -316,6 +316,10 @@ pub const getenv = backend.getenv;
 /// where the library uses `std.crypto.tls`.
 pub const idf_tls = if (is_espidf) backend.idf_tls else struct {};
 
+/// Hashes and ECDSA signatures of the ESP-IDF (mbedTLS) for the certificates, an empty namespace elsewhere, where the
+/// library uses `std.crypto`.
+pub const idf_crypto = if (is_espidf) backend.idf_crypto else struct {};
+
 // ---------------------------------------------------------------------------------------------------------------
 // The addresses of a host (`getaddrinfo` of the C library, of lwIP on the ESP32)
 
