@@ -166,6 +166,8 @@ pub const Tls = struct {
 
     state: State = .wait_server_hello,
     alert: Alert = .internal_error,
+    /// Why the handshake failed, with `alert`, for the log; empty if the alert says it all (a malformed message).
+    failure: []const u8 = "",
     secret_key: [32]u8 = undefined,
     transcript: Sha256 = Sha256.init(.{}),
     crypto_in: [3]CryptoIn = .{ .{}, .{}, .{} },
@@ -215,7 +217,12 @@ pub const Tls = struct {
     }
 
     fn fail(self: *Tls, alert: Alert) TlsError {
+        return self.failBecause(alert, "");
+    }
+
+    fn failBecause(self: *Tls, alert: Alert, reason: []const u8) TlsError {
         self.alert = alert;
+        self.failure = reason;
         return error.TlsAlert;
     }
 
@@ -322,7 +329,9 @@ pub const Tls = struct {
                 self.state = .wait_certificate;
             },
             .wait_certificate => {
-                if (msg_type == MSG_CERTIFICATE_REQUEST) return self.fail(.handshake_failure);
+                if (msg_type == MSG_CERTIFICATE_REQUEST) {
+                    return self.failBecause(.handshake_failure, "the server asks for a client certificate");
+                }
                 if (msg_type != MSG_CERTIFICATE) return self.fail(.unexpected_message);
                 try self.handleCertificate(body);
                 self.transcript.update(msg);
@@ -355,11 +364,15 @@ pub const Tls = struct {
         var r: Reader = .{ .buf = body };
         _ = r.int(u16) catch return self.fail(.decode_error);
         const random = r.bytes(32) catch return self.fail(.decode_error);
-        if (std.mem.eql(u8, random, &HRR_RANDOM)) return self.fail(.handshake_failure);
+        if (std.mem.eql(u8, random, &HRR_RANDOM)) {
+            return self.failBecause(.handshake_failure, "HelloRetryRequest, which is not supported");
+        }
         const session_id = r.vec(u8) catch return self.fail(.decode_error);
         if (session_id.len != 0) return self.fail(.illegal_parameter);
         const suite = r.int(u16) catch return self.fail(.decode_error);
-        if (suite != TLS_AES_128_GCM_SHA256) return self.fail(.illegal_parameter);
+        if (suite != TLS_AES_128_GCM_SHA256) {
+            return self.failBecause(.illegal_parameter, "a cipher suite that was not offered");
+        }
         const compression = r.int(u8) catch return self.fail(.decode_error);
         if (compression != 0) return self.fail(.illegal_parameter);
         var exts: Reader = .{ .buf = r.vec(u16) catch return self.fail(.decode_error) };
@@ -374,14 +387,16 @@ pub const Tls = struct {
                 EXT_KEY_SHARE => {
                     const group = data.int(u16) catch return self.fail(.decode_error);
                     const key = data.vec(u16) catch return self.fail(.decode_error);
-                    if (group != GROUP_X25519 or key.len != 32) return self.fail(.illegal_parameter);
+                    if (group != GROUP_X25519 or key.len != 32) {
+                        return self.failBecause(.illegal_parameter, "a key share that was not offered");
+                    }
                     shared = X25519.scalarmult(self.secret_key, key[0..32].*) catch return self.fail(.illegal_parameter);
                 },
                 else => {},
             }
         }
-        if (!version_ok) return self.fail(.illegal_parameter);
-        const s = shared orelse return self.fail(.missing_extension);
+        if (!version_ok) return self.failBecause(.illegal_parameter, "the server does not speak TLS 1.3");
+        const s = shared orelse return self.failBecause(.missing_extension, "no key share");
         const zeros: [crypto.HASH_LEN]u8 = @splat(0);
         const early = crypto.Hkdf.extract(&.{0}, &zeros);
         const derived = crypto.deriveSecret(early, "derived", emptyHash());
@@ -423,7 +438,9 @@ pub const Tls = struct {
                     var d: Reader = .{ .buf = data };
                     var list: Reader = .{ .buf = d.vec(u16) catch return self.fail(.decode_error) };
                     const proto = list.vec(u8) catch return self.fail(.decode_error);
-                    if (!list.atEnd() or !std.mem.eql(u8, proto, self.alpn)) return self.fail(.no_application_protocol);
+                    if (!list.atEnd() or !std.mem.eql(u8, proto, self.alpn)) {
+                        return self.failBecause(.no_application_protocol, "the server chose another ALPN");
+                    }
                     alpn_ok = true;
                 },
                 EXT_QUIC_TRANSPORT_PARAMETERS => {
@@ -435,8 +452,8 @@ pub const Tls = struct {
             }
         }
         // QUIC requires ALPN and the transport parameters
-        if (!alpn_ok) return self.fail(.no_application_protocol);
-        if (!have_params) return self.fail(.missing_extension);
+        if (!alpn_ok) return self.failBecause(.no_application_protocol, "the server chose no ALPN");
+        if (!have_params) return self.failBecause(.missing_extension, "no QUIC transport parameters");
     }
 
     fn handleCertificate(self: *Tls, body: []const u8) TlsError!void {
@@ -451,7 +468,7 @@ pub const Tls = struct {
         while (!list.atEnd()) {
             const data = list.vec(u24) catch return self.fail(.decode_error);
             _ = list.vec(u16) catch return self.fail(.decode_error);
-            if (n == chain.len) return self.fail(.bad_certificate);
+            if (n == chain.len) return self.failBecause(.bad_certificate, "the certificate chain is too long");
             chain[n] = data;
             n += 1;
         }
@@ -459,10 +476,14 @@ pub const Tls = struct {
 
         // Without CAs, the server is not verified
         const store = self.ca orelse return;
-        const leaf = Certificate.parse(chain[0]) catch return self.fail(.bad_certificate);
+        const leaf = Certificate.parse(chain[0]) catch {
+            return self.failBecause(.bad_certificate, "the server certificate cannot be parsed");
+        };
         try self.verifyChain(&store, &leaf, chain[1..n]);
         if (self.server_name) |name| {
-            if (!matchesName(&leaf, name)) return self.fail(.bad_certificate);
+            if (!matchesName(&leaf, name)) {
+                return self.failBecause(.bad_certificate, "the certificate is not for the server name");
+            }
         }
         self.server_key = leaf.public_key;
     }
@@ -474,7 +495,9 @@ pub const Tls = struct {
         var current = leaf.*;
         var depth: usize = 0;
         while (depth <= intermediates.len) : (depth += 1) {
-            if (now < current.not_before or now > current.not_after) return self.fail(.certificate_expired);
+            if (now < current.not_before or now > current.not_after) {
+                return self.failBecause(.certificate_expired, "a certificate is not valid now (is the clock set?)");
+            }
             for (store.certs) |*ca| {
                 if (isIssuer(ca) and now >= ca.not_before and now <= ca.not_after and current.isSignedBy(ca)) return;
             }
@@ -486,9 +509,11 @@ pub const Tls = struct {
                     break;
                 }
             }
-            current = next orelse return self.fail(.bad_certificate);
+            current = next orelse {
+                return self.failBecause(.bad_certificate, "the certificate is not issued by a trusted CA");
+            };
         }
-        return self.fail(.bad_certificate);
+        return self.failBecause(.bad_certificate, "the certificate chain is too long to reach a trusted CA");
     }
 
     fn handleCertificateVerify(self: *Tls, body: []const u8) TlsError!void {
@@ -499,11 +524,13 @@ pub const Tls = struct {
         const hash: cert.HashAlg = switch (scheme) {
             SIG_ECDSA_P256_SHA256 => .sha256,
             SIG_ECDSA_P384_SHA384 => .sha384,
-            else => return self.fail(.illegal_parameter),
+            else => return self.failBecause(.illegal_parameter, "a signature scheme that was not offered"),
         };
         const prefix = @as([64]u8, @splat(' ')) ++ "TLS 1.3, server CertificateVerify\x00".*;
         const th = self.transcriptHash();
-        cert.verifySignature(key, hash, &.{ &prefix, &th }, signature) catch return self.fail(.decrypt_error);
+        cert.verifySignature(key, hash, &.{ &prefix, &th }, signature) catch {
+            return self.failBecause(.decrypt_error, "the CertificateVerify signature is wrong");
+        };
     }
 
     fn finishedMac(self: *const Tls, base: crypto.Secret) [crypto.HASH_LEN]u8 {
@@ -515,7 +542,7 @@ pub const Tls = struct {
     fn handleFinished(self: *Tls, body: []const u8) TlsError!void {
         const expected = self.finishedMac(self.server_handshake);
         if (body.len != expected.len or !std.crypto.timing_safe.eql([crypto.HASH_LEN]u8, body[0..crypto.HASH_LEN].*, expected)) {
-            return self.fail(.decrypt_error);
+            return self.failBecause(.decrypt_error, "the Finished MAC of the server is wrong");
         }
     }
 };

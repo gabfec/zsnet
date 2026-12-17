@@ -76,6 +76,18 @@ pub const CloseReason = enum {
     failed,
 };
 
+/// What closed a connection, for the log (`Conn.describeClose`).
+pub const CloseDetail = union(enum) {
+    /// Still open, or closed by the application.
+    none,
+    /// The client closed it because of this transport error (a TLS alert is CRYPTO_ERROR + the alert).
+    local_error: u64,
+    /// The server closed it with this error code (of the transport, or of the application).
+    peer_error: struct { code: u64, app: bool },
+    /// Nothing came from the server for the idle timeout.
+    idle_timeout,
+};
+
 const Space = enum(u2) {
     initial = 0,
     handshake = 1,
@@ -162,6 +174,10 @@ pub const Conn = struct {
     confirmed: bool = false,
     closed: bool = false,
     close_reason: CloseReason = .failed,
+    close_detail: CloseDetail = .none,
+    /// The reason phrase of the CONNECTION_CLOSE of the server (cut to its size).
+    peer_reason: [64]u8 = undefined,
+    peer_reason_len: u8 = 0,
     /// A CONNECTION_CLOSE to send: the space and the frame (0x1c with the error code or 0x1d).
     close_pending: ?struct { space: Space, app: bool, code: u64 } = null,
     /// The datagrams that are ready to be sent (the CONNECTION_CLOSE).
@@ -253,6 +269,7 @@ pub const Conn = struct {
     fn fail(self: *Conn, code: u64) void {
         if (self.closed) return;
         self.log("closing with error 0x{x}", .{code});
+        self.close_detail = .{ .local_error = code };
         self.close_pending = .{ .space = self.highestSpace(), .app = false, .code = code };
         self.closed = true;
         self.close_reason = .failed;
@@ -276,6 +293,41 @@ pub const Conn = struct {
         }
         self.closed = true;
         self.close_reason = .local;
+    }
+
+    /// Why the connection closed, as text in `buf` (at least 160 bytes for the whole text), e.g. "TLS alert
+    /// bad_certificate (42): the certificate is not issued by a trusted CA". Empty while it is open.
+    pub fn describeClose(self: *const Conn, buf: []u8) []const u8 {
+        if (!self.closed) return "";
+        var w: std.Io.Writer = .fixed(buf);
+        self.writeClose(&w) catch {};
+        return w.buffered();
+    }
+
+    fn writeClose(self: *const Conn, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self.close_detail) {
+            .none => try w.writeAll(if (self.close_reason == .local) "closed by the application" else "closed"),
+            .idle_timeout => try w.writeAll("idle timeout, nothing came from the server"),
+            .local_error => |code| {
+                if (code >= CRYPTO_ERROR and code < CRYPTO_ERROR + 0x100) {
+                    const alert = self.tls.alert;
+                    try w.print("TLS alert {s} ({d})", .{ @tagName(alert), @intFromEnum(alert) });
+                    if (self.tls.failure.len > 0) try w.print(": {s}", .{self.tls.failure});
+                } else {
+                    try w.print("QUIC error 0x{x} of the client", .{code});
+                }
+            },
+            .peer_error => |e| {
+                if (e.app) {
+                    try w.print("the server closed it (application error 0x{x})", .{e.code});
+                } else if (e.code >= CRYPTO_ERROR and e.code < CRYPTO_ERROR + 0x100) {
+                    try w.print("the server sent TLS alert {d}", .{e.code - CRYPTO_ERROR});
+                } else {
+                    try w.print("the server closed it (QUIC error 0x{x})", .{e.code});
+                }
+                if (self.peer_reason_len > 0) try w.print(": {s}", .{self.peer_reason[0..self.peer_reason_len]});
+            },
+        }
     }
 
     fn highestSpace(self: *const Conn) Space {
@@ -565,8 +617,12 @@ pub const Conn = struct {
                     if (ty == 0x1c) _ = readVarint(payload, &p) orelse return self.frameError();
                     const len = readVarint(payload, &p) orelse return self.frameError();
                     if (len > payload.len - p) return self.frameError();
+                    const phrase = payload[p..][0..@intCast(len)];
                     p += @intCast(len);
                     self.log("the server closed the connection (error 0x{x})", .{code});
+                    self.close_detail = .{ .peer_error = .{ .code = code, .app = ty == 0x1d } };
+                    self.peer_reason_len = @intCast(@min(phrase.len, self.peer_reason.len));
+                    @memcpy(self.peer_reason[0..self.peer_reason_len], phrase[0..self.peer_reason_len]);
                     self.drain();
                 },
                 0x1e => { // HANDSHAKE_DONE
@@ -882,6 +938,7 @@ pub const Conn = struct {
         if (self.closed) return;
         if (now >= self.last_received + self.idleTimeout()) {
             self.log("idle timeout", .{});
+            self.close_detail = .idle_timeout;
             self.drain();
             return;
         }

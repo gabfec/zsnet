@@ -194,6 +194,13 @@ pub const Connection = struct {
         return n;
     }
 
+    /// Why the connection closed, as text in `buf` (at least 160 bytes for the whole text): the TLS alert and its
+    /// reason, the error of the server, or the idle timeout. Null while it is open.
+    pub fn closeDetail(self: *const Connection, buf: []u8) ?[]const u8 {
+        if (!self.conn.closed) return null;
+        return self.conn.describeClose(buf);
+    }
+
     /// Sends what the connection has to send.
     fn flush(self: *Connection) void {
         var buf: [conn_mod.MAX_UDP_PAYLOAD]u8 = undefined;

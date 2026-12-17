@@ -322,7 +322,8 @@ test "quic_verifies_the_server" {
     server.free();
 }
 
-fn expectHandshakeFailure(cfg: *const Config) !void {
+/// Checks that the handshake fails, and the reason that the connection gives for it.
+fn expectHandshakeFailure(cfg: *const Config, detail: []const u8) !void {
     var f = Fixture.init();
     defer f.deinit();
     var server = TestServer.start(&f, .echo, .{});
@@ -330,6 +331,8 @@ fn expectHandshakeFailure(cfg: *const Config) !void {
     try testing.expectEqual(6, scion_quic_write(conn, "secret", 6));
     try testing.expectEqual(errors.code(error.QuicHandshakeFail), try waitEstablished(conn));
     try testing.expect(!scion_quic_is_established(conn));
+    var text: [160]u8 = undefined;
+    try testing.expectEqualStrings(detail, conn.closeDetail(&text).?);
     var buf: [16]u8 = undefined;
     try testing.expectEqual(code(error.QuicHandshakeFail), scion_quic_read(conn, &buf, buf.len));
     try testing.expectEqual(code(error.QuicHandshakeFail), scion_quic_write(conn, "more", 4));
@@ -344,19 +347,21 @@ fn expectHandshakeFailure(cfg: *const Config) !void {
 test "quic_rejects_a_wrong_server_name" {
     const ca = try readTestFile("ca.pem");
     defer sys.allocator.free(ca);
-    try expectHandshakeFailure(&verifyingConfig(ca, "other.test"));
+    const detail = "TLS alert bad_certificate (42): the certificate is not for the server name";
+    try expectHandshakeFailure(&verifyingConfig(ca, "other.test"), detail);
 }
 
 test "quic_rejects_an_untrusted_certificate" {
     const ca = try readTestFile("other_ca.pem");
     defer sys.allocator.free(ca);
-    try expectHandshakeFailure(&verifyingConfig(ca, SERVER_NAME));
+    const detail = "TLS alert bad_certificate (42): the certificate is not issued by a trusted CA";
+    try expectHandshakeFailure(&verifyingConfig(ca, SERVER_NAME), detail);
 }
 
 test "quic_rejects_a_wrong_alpn" {
     var cfg = config();
     cfg.alpn = "other";
-    try expectHandshakeFailure(&cfg);
+    try expectHandshakeFailure(&cfg, "the server closed it (QUIC error 0xc)");
 }
 
 test "quic_reports_server_close" {
@@ -373,6 +378,8 @@ test "quic_reports_server_close" {
     }
     try testing.expectEqual(errors.code(error.QuicClosed), ret);
     try testing.expect(!scion_quic_is_established(conn));
+    var text: [160]u8 = undefined;
+    try testing.expectEqualStrings("the server closed it (application error 0x2a)", conn.closeDetail(&text).?);
     var buf: [16]u8 = undefined;
     try testing.expectEqual(code(error.QuicClosed), scion_quic_read(conn, &buf, buf.len));
     try testing.expectEqual(code(error.QuicClosed), scion_quic_write(conn, "x", 1));
